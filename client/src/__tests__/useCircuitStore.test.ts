@@ -16,6 +16,10 @@ beforeEach(() => {
     wireInProgress: null,
     isRunning: false,
     runIntervalId: null,
+    _yjsNodesMap: undefined,
+    _yjsWiresMap: undefined,
+    _yjsSubCircuitsMap: undefined,
+    _yjsPortValuesMap: undefined,
   });
 });
 
@@ -468,5 +472,105 @@ describe('subCircuit step', () => {
     state().toggleInputValue(n[1].id);
     state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(true);
+  });
+});
+
+describe('bulk setters', () => {
+  it('_setNodes replaces nodes array', () => {
+    state()._setNodes([{ id: 'n1', type: NodeType.INPUT }]);
+    expect(state().nodes).toHaveLength(1);
+    expect(state().nodes[0].id).toBe('n1');
+  });
+
+  it('_setWires replaces wires array', () => {
+    state()._setWires([{ id: 'w1', sourceNodeId: 'n1', sourcePortId: 'out', targetNodeId: 'n2', targetPortId: 'in' }]);
+    expect(state().wires).toHaveLength(1);
+  });
+
+  it('_setSubCircuits replaces subCircuits array', () => {
+    const sub: SubCircuitDef = { id: 's1', name: 't', circuit: { nodes: [], wires: [] }, inputPins: [], outputPins: [] };
+    state()._setSubCircuits([sub]);
+    expect(state().subCircuits).toHaveLength(1);
+  });
+
+  it('_setPortValues replaces portValues', () => {
+    state()._setPortValues({ 'n1:out': true });
+    expect(state().portValues['n1:out']).toBe(true);
+  });
+});
+
+describe('_setYjsMaps', () => {
+  it('stores Yjs map references', () => {
+    const fakeMap = { set: () => {}, get: () => {}, delete: () => {}, forEach: () => {}, size: 0 } as any;
+    state()._setYjsMaps({ nodes: fakeMap, wires: fakeMap, subCircuits: fakeMap, portValues: fakeMap });
+    expect(state()._yjsNodesMap).toBe(fakeMap);
+    expect(state()._yjsWiresMap).toBe(fakeMap);
+    expect(state()._yjsSubCircuitsMap).toBe(fakeMap);
+    expect(state()._yjsPortValuesMap).toBe(fakeMap);
+  });
+});
+
+describe('groupToSubcircuit', () => {
+  it('does nothing with fewer than 2 selected nodes', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().setSelectedIds([state().nodes[0].id]);
+    state().groupToSubcircuit('test');
+    expect(state().nodes).toHaveLength(1);
+  });
+
+  it('groups two connected nodes into a subcircuit', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.OUTPUT, 200, 0);
+    const n = state().nodes;
+    state().addWire(n[0].id, 'out', n[1].id, 'in');
+    state().setSelectedIds([n[0].id, n[1].id]);
+
+    state().groupToSubcircuit('MyGroup');
+
+    // Original nodes replaced by one SUBCIRCUIT node
+    expect(state().nodes).toHaveLength(1);
+    expect(state().nodes[0].type).toBe(NodeType.SUBCIRCUIT);
+    expect(state().nodes[0].label).toBe('MyGroup');
+    // No wires remain (internal wire is inside subcircuit)
+    expect(state().wires).toHaveLength(0);
+    // Selected is the new node
+    expect(state().selectedIds).toHaveLength(1);
+    expect(state().selectedIds[0]).toBe(state().nodes[0].id);
+  });
+
+  it('preserves external connections when grouping', () => {
+    // External INPUT -> (selected INPUT -> selected NOT) -> external OUTPUT
+    state().addNode(NodeType.INPUT, 0, 0);       // ext input (n0)
+    state().addNode(NodeType.INPUT, 100, 100);     // inner input (n1)
+    state().addNode(NodeType.NOT, 200, 100);       // inner NOT (n2)
+    state().addNode(NodeType.OUTPUT, 400, 100);    // ext output (n3)
+    const [extIn, innerIn, innerNot, extOut] = state().nodes;
+
+    state().addWire(extIn.id, 'out', innerIn.id, 'in');
+    state().addWire(innerIn.id, 'out', innerNot.id, 'in');
+    state().addWire(innerNot.id, 'out', extOut.id, 'in');
+
+    // Select inner nodes only
+    state().setSelectedIds([innerIn.id, innerNot.id]);
+    state().groupToSubcircuit('Buffer');
+
+    // Should have 3 nodes: extIn, extOut, new SUBCIRCUIT
+    expect(state().nodes).toHaveLength(3);
+    const subNode = state().nodes.find(n => n.type === NodeType.SUBCIRCUIT);
+    expect(subNode).toBeTruthy();
+
+    // Should have 2 wires: extIn -> sub, sub -> extOut
+    expect(state().wires).toHaveLength(2);
+    // One wire from extIn to subnode, one from subnode to extOut
+    const wireToSub = state().wires.find(w => w.sourceNodeId === extIn.id);
+    const wireFromSub = state().wires.find(w => w.targetNodeId === extOut.id);
+    expect(wireToSub).toBeTruthy();
+    expect(wireToSub!.targetNodeId).toBe(subNode!.id);
+    expect(wireFromSub).toBeTruthy();
+    expect(wireFromSub!.sourceNodeId).toBe(subNode!.id);
+
+    // subCircuit definition was created
+    expect(state().subCircuits).toHaveLength(1);
+    expect(state().subCircuits[0].name).toBe('Buffer');
   });
 });

@@ -11,9 +11,11 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@hocuspocus/provider": "^4.1.0",
     "pixi.js": "^8.6.6",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "yjs": "^13.6.31",
     "zustand": "^5.0.4"
   },
   "devDependencies": {

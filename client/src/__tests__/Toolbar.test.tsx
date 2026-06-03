@@ -14,6 +14,10 @@ beforeEach(() => {
     wireInProgress: null,
     isRunning: false,
     runIntervalId: null,
+    _yjsNodesMap: undefined,
+    _yjsWiresMap: undefined,
+    _yjsSubCircuitsMap: undefined,
+    _yjsPortValuesMap: undefined,
   });
 });
 
@@ -94,5 +98,49 @@ describe('Toolbar', () => {
     fireEvent.click(screen.getByText('Del'));
     expect(removeSpy).toHaveBeenCalledOnce();
     removeSpy.mockRestore();
+  });
+
+  it('renders Group button', async () => {
+    const { Toolbar } = await import('../components/Toolbar');
+    render(<Toolbar />);
+    expect(screen.getByText('Group')).toBeTruthy();
+  });
+
+  it('Group button disabled with fewer than 2 selected', async () => {
+    const { Toolbar } = await import('../components/Toolbar');
+    useCircuitStore.setState({ selectedIds: ['n1'] });
+    render(<Toolbar />);
+    const btn = screen.getByText('Group') as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+  });
+
+  it('Group button enabled with 2+ selected', async () => {
+    const { Toolbar } = await import('../components/Toolbar');
+    useCircuitStore.setState({ selectedIds: ['n1', 'n2'] });
+    render(<Toolbar />);
+    const btn = screen.getByText('Group') as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+  });
+
+  it('Group button opens SubcircuitDialog, confirm calls groupToSubcircuit', async () => {
+    const { Toolbar } = await import('../components/Toolbar');
+    useCircuitStore.setState({ selectedIds: ['n1', 'n2'] });
+    const groupSpy = vi.spyOn(useCircuitStore.getState(), 'groupToSubcircuit');
+    render(<Toolbar />);
+
+    // Click the toolbar Group button
+    fireEvent.click(screen.getByTitle('Group selected nodes into a subcircuit'));
+
+    // Dialog should appear with input
+    expect(screen.getByDisplayValue('Subcircuit')).toBeTruthy();
+
+    // Click the dialog's Group button
+    const dialogOverlay = screen.getByDisplayValue('Subcircuit').closest('div[style*="position: fixed"]');
+    const allGroup = dialogOverlay!.querySelectorAll('button');
+    const dialogGroupBtn = Array.from(allGroup).find(b => b.textContent === 'Group');
+    expect(dialogGroupBtn).toBeTruthy();
+    fireEvent.click(dialogGroupBtn!);
+    expect(groupSpy).toHaveBeenCalledWith('Subcircuit');
+    groupSpy.mockRestore();
   });
 });

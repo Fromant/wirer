@@ -1,6 +1,7 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { NodeType } from '@core/types';
 import { useCircuitStore } from '../store/useCircuitStore';
+import { SubcircuitDialog } from './SubcircuitDialog';
 
 const NODE_TYPES = [
   { type: NodeType.INPUT, label: 'In', color: '#48bb78' },
@@ -18,6 +19,8 @@ export function Toolbar() {
   const isRunning = useCircuitStore(s => s.isRunning);
   const removeSelected = useCircuitStore(s => s.removeSelected);
   const selectedIds = useCircuitStore(s => s.selectedIds);
+  const groupToSubcircuit = useCircuitStore(s => s.groupToSubcircuit);
+  const [showGroupDialog, setShowGroupDialog] = useState(false);
 
   const handleAddNode = useCallback((type: NodeType) => {
     const vp = useCircuitStore.getState().viewport;
@@ -27,6 +30,11 @@ export function Toolbar() {
     const worldY = (cy - vp.y) / vp.zoom;
     addNode(type, worldX, worldY);
   }, [addNode]);
+
+  const handleGroup = useCallback((name: string) => {
+    groupToSubcircuit(name);
+    setShowGroupDialog(false);
+  }, [groupToSubcircuit]);
 
   return (
     <div className="toolbar">
@@ -48,6 +56,25 @@ export function Toolbar() {
 
       <div className="separator" />
 
+      <span className="label">Edit</span>
+      <button
+        onClick={() => setShowGroupDialog(true)}
+        disabled={selectedIds.length < 2}
+        title="Group selected nodes into a subcircuit"
+      >
+        Group
+      </button>
+      <button
+        onClick={removeSelected}
+        className="danger"
+        disabled={selectedIds.length === 0}
+        title="Delete selected"
+      >
+        Del
+      </button>
+
+      <div className="separator" />
+
       <span className="label">Sim</span>
       <button onClick={step} disabled={isRunning} title="Step one tick">
         Step
@@ -60,16 +87,12 @@ export function Toolbar() {
         {isRunning ? 'Stop' : 'Run'}
       </button>
 
-      <div className="separator" />
-
-      <button
-        onClick={removeSelected}
-        className="danger"
-        disabled={selectedIds.length === 0}
-        title="Delete selected"
-      >
-        Del
-      </button>
+      {showGroupDialog && (
+        <SubcircuitDialog
+          onConfirm={handleGroup}
+          onCancel={() => setShowGroupDialog(false)}
+        />
+      )}
     </div>
   );
 }
