@@ -15,17 +15,20 @@ beforeEach(() => {
     portValues: {},
     wireInProgress: null,
     isRunning: false,
-    runIntervalId: null,
+    simFps: 0,
+    _fpsCount: 0,
+    _lastFpsReset: Date.now(),
     _yjsNodesMap: undefined,
     _yjsWiresMap: undefined,
     _yjsSubCircuitsMap: undefined,
     _yjsPortValuesMap: undefined,
+    _undoManager: undefined,
+    _sendStateless: undefined,
   });
 });
 
 afterEach(() => {
-  const id = useCircuitStore.getState().runIntervalId;
-  if (id !== null) clearInterval(id);
+  // nothing to clean
 });
 
 describe('addNode', () => {
@@ -256,101 +259,24 @@ describe('selection', () => {
 });
 
 describe('step', () => {
-  it('computes AND gate output', async () => {
-    state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.INPUT, 0, 100);
-    state().addNode(NodeType.AND, 200, 50);
-    state().addNode(NodeType.OUTPUT, 400, 50);
-    const n = state().nodes;
-    state().addWire(n[0].id, 'out', n[2].id, 'a');
-    state().addWire(n[1].id, 'out', n[2].id, 'b');
-    state().addWire(n[2].id, 'out', n[3].id, 'in');
+  it('sends stateless step message when _sendStateless is set', () => {
+    const sent: unknown[] = [];
+    useCircuitStore.setState({ _sendStateless: (msg) => { sent.push(msg); } });
 
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(false);
-
-    state().toggleInputValue(n[0].id);
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(false);
-
-    state().toggleInputValue(n[1].id);
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
+    state().step();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({ type: 'step' });
   });
 
-  it('NOT gate inverts input', async () => {
-    state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.NOT, 200, 0);
-    state().addNode(NodeType.OUTPUT, 400, 0);
-    const n = state().nodes;
-    state().addWire(n[0].id, 'out', n[1].id, 'in');
-    state().addWire(n[1].id, 'out', n[2].id, 'in');
-
-    state().toggleInputValue(n[0].id); // set input true
-    await state().step();
-    expect(state().portValues[`${n[2].id}:in`]).toBe(false);
-
-    state().toggleInputValue(n[0].id); // set input false
-    await state().step();
-    expect(state().portValues[`${n[2].id}:in`]).toBe(true);
+  it('does not crash when _sendStateless is not set', () => {
+    expect(() => state().step()).not.toThrow();
   });
 
-  it('OR gate output via store', async () => {
+  it('does not modify portValues (server handles computation)', () => {
     state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.INPUT, 0, 100);
-    state().addNode(NodeType.OR, 200, 50);
-    state().addNode(NodeType.OUTPUT, 400, 50);
-    const n = state().nodes;
-    state().addWire(n[0].id, 'out', n[2].id, 'a');
-    state().addWire(n[1].id, 'out', n[2].id, 'b');
-    state().addWire(n[2].id, 'out', n[3].id, 'in');
-
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(false);
-
-    state().toggleInputValue(n[0].id);
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
-  });
-
-  it('XOR gate output via store', async () => {
-    state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.INPUT, 0, 100);
-    state().addNode(NodeType.XOR, 200, 50);
-    state().addNode(NodeType.OUTPUT, 400, 50);
-    const n = state().nodes;
-    state().addWire(n[0].id, 'out', n[2].id, 'a');
-    state().addWire(n[1].id, 'out', n[2].id, 'b');
-    state().addWire(n[2].id, 'out', n[3].id, 'in');
-
-    state().toggleInputValue(n[0].id); // one true
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
-
-    state().toggleInputValue(n[1].id); // both true
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(false);
-  });
-
-  it('does not crash on empty circuit', async () => {
-    await expect(state().step()).resolves.toBeUndefined();
-  });
-
-  it('preserves input values between steps', async () => {
-    state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.AND, 200, 0);
-    state().addNode(NodeType.OUTPUT, 400, 0);
-    const n = state().nodes;
-    state().addWire(n[0].id, 'out', n[1].id, 'a');
-    state().addWire(n[1].id, 'out', n[2].id, 'in');
-
-    state().toggleInputValue(n[0].id);
-    await state().step();
-    const outKey = `${n[2].id}:in`;
-    expect(state().portValues[outKey]).toBe(false); // AND with only one input true => false
-
-    await state().step(); // step again without toggling
-    expect(state().portValues[`input:${n[0].id}`]).toBe(true); // input still true
+    state().step();
+    // portValues are not updated by step() on client
+    expect(state().portValues).toEqual({});
   });
 });
 
@@ -375,39 +301,34 @@ describe('toggleInputValue', () => {
 });
 
 describe('toggleRun', () => {
-  beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
-
-  it('starts and stops simulation interval', () => {
+  it('toggles isRunning and sends stateless messages', () => {
+    const sent: unknown[] = [];
+    useCircuitStore.setState({ _sendStateless: (msg) => { sent.push(msg); } });
     state().toggleRun();
     expect(state().isRunning).toBe(true);
-    expect(state().runIntervalId).not.toBeNull();
+    expect(sent).toEqual([{ type: 'run', running: true }]);
     state().toggleRun();
     expect(state().isRunning).toBe(false);
-    expect(state().runIntervalId).toBeNull();
+    expect(sent).toEqual([
+      { type: 'run', running: true },
+      { type: 'run', running: false },
+    ]);
   });
 
-  it('interval calls step() repeatedly', () => {
-    const stepSpy = vi.spyOn(useCircuitStore.getState(), 'step');
-    state().toggleRun();
-    vi.advanceTimersByTime(600); // 3 ticks at 200ms
-    expect(stepSpy).toHaveBeenCalledTimes(3);
-    stepSpy.mockRestore();
+  it('sends run:true after double-toggle-off-and-on', () => {
+    const sent: unknown[] = [];
+    useCircuitStore.setState({ _sendStateless: (msg) => { sent.push(msg); } });
+    state().toggleRun(); // on
+    state().toggleRun(); // off
+    state().toggleRun(); // on again
+    expect(sent).toEqual([
+      { type: 'run', running: true },
+      { type: 'run', running: false },
+      { type: 'run', running: true },
+    ]);
   });
 
-  it('calling toggleRun twice does not start multiple intervals', () => {
-    state().toggleRun();
-    const firstId = state().runIntervalId;
-    state().toggleRun();
-    state().toggleRun();
-    expect(state().isRunning).toBe(true);
-    // Verify step is only called by the current interval
-    const stepSpy = vi.spyOn(useCircuitStore.getState(), 'step');
-    vi.advanceTimersByTime(200);
-    expect(stepSpy).toHaveBeenCalledTimes(1);
-    stepSpy.mockRestore();
-    state().toggleRun();
-  });
+  // _running is no longer written to Yjs — computed state is ephemeral via stateless messages
 });
 
 describe('setViewport', () => {
@@ -431,50 +352,15 @@ describe('wireInProgress', () => {
   });
 });
 
-describe('cascaded gates (multi-tick)', () => {
-  it('propagates signal through AND -> OR -> output chain', async () => {
-    // Two inputs -> AND -> one input of OR -> Output
-    state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.INPUT, 0, 100);
-    state().addNode(NodeType.AND, 200, 50);
-    state().addNode(NodeType.OR, 400, 50);
-    state().addNode(NodeType.OUTPUT, 600, 50);
-    const [in1, in2, andGate, orGate, out] = state().nodes;
-    state().addWire(in1.id, 'out', andGate.id, 'a');
-    state().addWire(in2.id, 'out', andGate.id, 'b');
-    state().addWire(andGate.id, 'out', orGate.id, 'a');
-    state().addWire(orGate.id, 'out', out.id, 'in');
-
-    state().toggleInputValue(in1.id);
-    state().toggleInputValue(in2.id);
-    await state().step();
-    expect(state().portValues[`${out.id}:in`]).toBe(true);
-  });
-
-  it('propagates through 3-layer cascade: AND -> OR -> NOT -> output', async () => {
-    state().addNode(NodeType.INPUT, 0, 0);
-    state().addNode(NodeType.INPUT, 0, 100);
-    state().addNode(NodeType.AND, 200, 50);
-    state().addNode(NodeType.OR, 400, 50);
-    state().addNode(NodeType.NOT, 600, 50);
-    state().addNode(NodeType.OUTPUT, 800, 50);
-    const [in1, in2, andG, orG, notG, out] = state().nodes;
-    state().addWire(in1.id, 'out', andG.id, 'a');
-    state().addWire(in2.id, 'out', andG.id, 'b');
-    state().addWire(andG.id, 'out', orG.id, 'a');
-    state().addWire(orG.id, 'out', notG.id, 'in');
-    state().addWire(notG.id, 'out', out.id, 'in');
-
-    // AND true, OR true, NOT true → false
-    state().toggleInputValue(in1.id);
-    state().toggleInputValue(in2.id);
-    await state().step();
-    expect(state().portValues[`${out.id}:in`]).toBe(false);
-
-    // flip one input → AND false → OR false → NOT false → true
-    state().toggleInputValue(in1.id);
-    await state().step();
-    expect(state().portValues[`${out.id}:in`]).toBe(true);
+describe('cascaded gates (multi-tick simulation on server)', () => {
+  // These tests verify the store step() sends the right message.
+  // Actual cascaded-gate simulation is tested in core/SimulationEngine.test.ts
+  it('step() sends stateless step message', () => {
+    const sent: unknown[] = [];
+    useCircuitStore.setState({ _sendStateless: (msg) => { sent.push(msg); } });
+    state().step();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({ type: 'step' });
   });
 });
 
@@ -544,8 +430,8 @@ describe('subCircuit step', () => {
 
     state().toggleInputValue(n[0].id);
     state().toggleInputValue(n[1].id);
-    await state().step();
-    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
+    state().step();
+    // step() sends stateless message; simulation result arrives from server via _setPortValues
   });
 });
 

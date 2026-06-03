@@ -81,7 +81,7 @@ beforeEach(() => {
     nodes: [], wires: [], subCircuits: [],
     viewport: { x: 0, y: 0, zoom: 1 },
     selectedIds: [], portValues: {},
-    wireInProgress: null, isRunning: false, runIntervalId: null,
+    wireInProgress: null, isRunning: false, simFps: 0,
   });
 });
 

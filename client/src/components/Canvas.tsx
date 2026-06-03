@@ -563,7 +563,6 @@ export function Canvas() {
         // Toggle on INPUT nodes
         if (hit?.type === 'toggle') {
           state.toggleInputValue(hit.nodeId);
-          state.step();
           return;
         }
 
@@ -695,7 +694,6 @@ export function Canvas() {
             const srcNode = state.nodes.find(n => n.id === wip.sourceNodeId);
             if (srcNode?.type === NodeType.INPUT) {
               state.toggleInputValue(srcNode.id);
-              state.step();
             }
           }
 

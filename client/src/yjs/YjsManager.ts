@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import { HocuspocusProvider } from '@hocuspocus/provider';
 import { NodeConfig, WireConfig, SubCircuitDef } from '@core/types';
+import { useCircuitStore } from '../store/useCircuitStore';
 
 const DEFAULT_ROOM = 'default';
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:1234';
@@ -26,6 +27,14 @@ export class YjsManager {
       url: WS_URL,
       name: room,
       document: this.doc,
+      onStateless: ({ payload }) => {
+        try {
+          const msg = JSON.parse(payload);
+          if (msg.type === 'simResult') {
+            useCircuitStore.getState()._setPortValues({ ...msg.portValues, _running: msg.isRunning });
+          }
+        } catch {}
+      },
     });
   }
 

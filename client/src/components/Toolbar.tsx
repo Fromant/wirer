@@ -20,6 +20,7 @@ export function Toolbar() {
   const removeSelected = useCircuitStore(s => s.removeSelected);
   const selectedIds = useCircuitStore(s => s.selectedIds);
   const groupToSubcircuit = useCircuitStore(s => s.groupToSubcircuit);
+  const simFps = useCircuitStore(s => s.simFps);
   const undo = useCircuitStore(s => s.undo);
   const redo = useCircuitStore(s => s.redo);
   const downloadSchema = useCircuitStore(s => s.downloadSchema);
@@ -92,7 +93,7 @@ export function Toolbar() {
       <div className="separator" />
 
       <span className="label">Sim</span>
-      <button onClick={step} disabled={isRunning} title="Step one tick">
+      <button onClick={step} title="Step one tick">
         Step
       </button>
       <button
@@ -102,6 +103,9 @@ export function Toolbar() {
       >
         {isRunning ? 'Stop' : 'Run'}
       </button>
+      <span className="fps" title="Simulation steps per second">
+        {simFps > 0 ? `${simFps} st/s` : ''}
+      </span>
 
       {showGroupDialog && (
         <SubcircuitDialog

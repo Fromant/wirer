@@ -13,7 +13,7 @@ beforeEach(() => {
     portValues: {},
     wireInProgress: null,
     isRunning: false,
-    runIntervalId: null,
+    _sendStateless: undefined,
     _yjsNodesMap: undefined,
     _yjsWiresMap: undefined,
     _yjsSubCircuitsMap: undefined,

@@ -16,12 +16,11 @@ export function App() {
     const mgr = new YjsManager();
     const unsubSync = createYjsSync(mgr);
 
-    // UndoManager for local undo/redo
+    // UndoManager for local undo/redo — only track structural maps, NOT portValues
     const undoManager = new Y.UndoManager([
       mgr.nodesMap,
       mgr.wiresMap,
       mgr.subCircuitsMap,
-      mgr.portValuesMap,
     ], { captureTimeout: 300 });
     useCircuitStore.getState()._setUndoManager(undoManager);
 
@@ -31,6 +30,11 @@ export function App() {
       wires: mgr.wiresMap,
       subCircuits: mgr.subCircuitsMap,
       portValues: mgr.portValuesMap,
+    });
+
+    // Wire sendStateless for server-bound actions
+    useCircuitStore.getState()._setSendStateless((msg) => {
+      mgr.provider.sendStateless(JSON.stringify(msg));
     });
 
     // Keyboard shortcuts: Ctrl+Z / Ctrl+Shift+Z

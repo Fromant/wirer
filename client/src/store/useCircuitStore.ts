@@ -1,9 +1,6 @@
 import { create } from 'zustand';
-import { NodeConfig, WireConfig, SubCircuitDef, CircuitData, NodeType } from '@core/types';
-import { SimulationEngine } from '@core/SimulationEngine';
+import { NodeConfig, WireConfig, SubCircuitDef, NodeType } from '@core/types';
 import { getNodePorts, snapToGrid } from '../utils/geometry';
-
-const SIMULATE_URL = import.meta.env.VITE_SIMULATE_URL ?? 'http://localhost:1235/simulate';
 
 export interface WireInProgress {
   sourceNodeId: string;
@@ -23,7 +20,7 @@ export interface CircuitStore {
   portValues: Record<string, boolean>;
   wireInProgress: WireInProgress | null;
   isRunning: boolean;
-  runIntervalId: ReturnType<typeof setInterval> | null;
+  simFps: number;
 
   addNode: (type: NodeType, x: number, y: number, subCircuitId?: string) => void;
   updateNodePosition: (id: string, x: number, y: number) => void;
@@ -32,7 +29,7 @@ export interface CircuitStore {
   setSelectedIds: (ids: string[]) => void;
   setViewport: (vp: { x: number; y: number; zoom: number }) => void;
   setWireInProgress: (wip: WireInProgress | null) => void;
-  step: () => Promise<void>;
+  step: () => void;
   toggleRun: () => void;
   toggleInputValue: (nodeId: string) => void;
   groupToSubcircuit: (name: string) => void;
@@ -47,6 +44,9 @@ export interface CircuitStore {
   _yjsSubCircuitsMap?: import('yjs').Map<SubCircuitDef>;
   _yjsPortValuesMap?: import('yjs').Map<boolean>;
   _undoManager?: import('yjs').UndoManager;
+  _sendStateless?: (msg: unknown) => void;
+  _fpsCount: number;
+  _lastFpsReset: number;
   _setYjsMaps: (maps: {
     nodes: import('yjs').Map<NodeConfig>;
     wires: import('yjs').Map<WireConfig>;
@@ -54,6 +54,7 @@ export interface CircuitStore {
     portValues: import('yjs').Map<boolean>;
   }) => void;
   _setUndoManager: (um: import('yjs').UndoManager) => void;
+  _setSendStateless: (fn: (msg: unknown) => void) => void;
   undo: () => void;
   redo: () => void;
   downloadSchema: () => void;
@@ -70,67 +71,6 @@ const labelForType: Record<NodeType, string> = {
   [NodeType.SUBCIRCUIT]: 'SUBCIRCUIT',
 };
 
-async function simulateCircuit(
-  nodes: NodeConfig[],
-  wires: WireConfig[],
-  subCircuits: SubCircuitDef[],
-  portValues: Record<string, boolean>,
-): Promise<Record<string, boolean>> {
-  const runLocal = () => {
-    const circuitData: CircuitData = { nodes, wires };
-    const engine = new SimulationEngine(circuitData, subCircuits);
-
-    for (const node of nodes) {
-      if (node.type === NodeType.INPUT) {
-        const key = `input:${node.id}`;
-        const value = portValues[key] ?? false;
-        try { engine.setInput(node.id, value); } catch { /* ok */ }
-      }
-    }
-
-    for (let i = 0; i < nodes.length; i++) {
-      engine.tick();
-    }
-
-    const result: Record<string, boolean> = {};
-    for (const node of nodes) {
-      const ports = getNodePorts(node.type, node.subCircuitId, subCircuits);
-      for (const port of ports) {
-        try {
-          result[`${node.id}:${port.id}`] = engine.getPortValue(node.id, port.id);
-        } catch {
-          result[`${node.id}:${port.id}`] = false;
-        }
-      }
-      if (node.type === NodeType.INPUT) {
-        const key = `input:${node.id}`;
-        result[key] = portValues[key] ?? false;
-      }
-    }
-    return result;
-  };
-
-  // Try server first, fall back to local
-  try {
-    const resp = await fetch(SIMULATE_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        nodes,
-        wires,
-        subCircuits,
-        inputValues: portValues,
-      }),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      return data.portValues as Record<string, boolean>;
-    }
-  } catch { /* server unavailable */ }
-
-  return runLocal();
-}
-
 export const useCircuitStore = create<CircuitStore>((set, get) => ({
   nodes: [],
   wires: [],
@@ -140,7 +80,7 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   portValues: {},
   wireInProgress: null,
   isRunning: false,
-  runIntervalId: null,
+  simFps: 0,
 
   // --- Yjs map refs ---
   _yjsNodesMap: undefined,
@@ -148,6 +88,9 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   _yjsSubCircuitsMap: undefined,
   _yjsPortValuesMap: undefined,
   _undoManager: undefined,
+  _sendStateless: undefined,
+  _fpsCount: 0,
+  _lastFpsReset: Date.now(),
 
   _setYjsMaps(maps) {
     set({
@@ -159,14 +102,10 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   },
 
   _setUndoManager(um) { set({ _undoManager: um }); },
+  _setSendStateless(fn) { set({ _sendStateless: fn }); },
 
-  undo() {
-    get()._undoManager?.undo();
-  },
-
-  redo() {
-    get()._undoManager?.redo();
-  },
+  undo() { get()._undoManager?.undo(); },
+  redo() { get()._undoManager?.redo(); },
 
   downloadSchema() {
     const { nodes, wires, subCircuits, portValues } = get();
@@ -224,21 +163,30 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   _setNodes(nodes) { set({ nodes }); },
   _setWires(wires) { set({ wires }); },
   _setSubCircuits(subs) { set({ subCircuits: subs }); },
-  _setPortValues(pv) { set({ portValues: pv }); },
-
-  // --- User actions (push to Yjs when available) ---
-  step: async () => {
-    const state = get();
-    const newValues = await simulateCircuit(state.nodes, state.wires, state.subCircuits, state.portValues);
-
-    const yjsPV = get()._yjsPortValuesMap;
-    if (yjsPV) {
-      for (const [k, v] of Object.entries(newValues)) {
-        yjsPV.set(k, v);
+  _setPortValues(pv) {
+    const { _running, ...values } = pv;
+    set(s => {
+      const update: Partial<CircuitStore> = {
+        portValues: { ...s.portValues, ...values },
+      };
+      if ('_running' in pv) {
+        const running = !!_running;
+        const now = Date.now();
+        const window = s._lastFpsReset ?? now;
+        const reset = now - window >= 1000;
+        const count = running ? (s._fpsCount ?? 0) + 1 : 0;
+        update.isRunning = running;
+        update.simFps = reset ? count : running ? s.simFps : 0;
+        update._fpsCount = reset ? 0 : count;
+        update._lastFpsReset = reset ? now : window;
       }
-    } else {
-      set({ portValues: newValues });
-    }
+      return update;
+    });
+  },
+
+  // --- User actions ---
+  step: () => {
+    get()._sendStateless?.({ type: 'step' });
   },
 
   addNode: (type, x, y, subCircuitId) => {
@@ -344,14 +292,9 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   setWireInProgress: (wip) => { set({ wireInProgress: wip }); },
 
   toggleRun: () => {
-    const state = get();
-    if (state.isRunning) {
-      if (state.runIntervalId !== null) clearInterval(state.runIntervalId);
-      set({ isRunning: false, runIntervalId: null });
-    } else {
-      const id = setInterval(() => { get().step(); }, 200);
-      set({ isRunning: true, runIntervalId: id });
-    }
+    const newRunning = !get().isRunning;
+    set({ isRunning: newRunning });
+    get()._sendStateless?.({ type: 'run', running: newRunning });
   },
 
   toggleInputValue: (nodeId) => {

@@ -92,6 +92,13 @@ html, body, #root {
   margin-right: 12px;
 }
 
+.toolbar .fps {
+  font-size: 11px;
+  color: #48bb78;
+  margin-left: 8px;
+  min-width: 50px;
+}
+
 .canvas-container {
   flex: 1;
   position: relative;

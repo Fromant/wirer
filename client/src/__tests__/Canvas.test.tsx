@@ -85,7 +85,8 @@ beforeEach(() => {
     portValues: {},
     wireInProgress: null,
     isRunning: false,
-    runIntervalId: null,
+    simFps: 0,
+    _sendStateless: undefined,
   });
 });
 
