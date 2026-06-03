@@ -1,0 +1,23 @@
+services:
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    ports:
+      - "1234:1234"
+    environment:
+      - DATABASE_URL=file:/app/dev.db
+    volumes:
+      - wirer-data:/app
+
+  client:
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      - server
+
+volumes:
+  wirer-data:
