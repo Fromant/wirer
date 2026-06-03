@@ -107,18 +107,14 @@ describe('SimulationEngine', () => {
       ],
     });
 
-    // t=0: all false
-    // Tick 1: n1 reads n2.out(0) -> !0=1, n2 reads n1.out(0) -> !0=1
     engine.tick();
     expect(engine.getPortValue('n1', 'out')).toBe(true);
     expect(engine.getPortValue('n2', 'out')).toBe(true);
 
-    // Tick 2: n1 reads n2.out(1) -> !1=0, n2 reads n1.out(1) -> !1=0
     engine.tick();
     expect(engine.getPortValue('n1', 'out')).toBe(false);
     expect(engine.getPortValue('n2', 'out')).toBe(false);
 
-    // Tick 3: back to true,true
     engine.tick();
     expect(engine.getPortValue('n1', 'out')).toBe(true);
     expect(engine.getPortValue('n2', 'out')).toBe(true);
@@ -175,7 +171,6 @@ describe('SimulationEngine', () => {
   });
 
   it('nested subcircuit (subcircuit inside subcircuit) works', () => {
-    // Two cascaded NOTs inside subcircuits = buffer
     const innerNot: SubCircuitDef = {
       id: 'innerNot',
       name: 'Inverter',
@@ -229,9 +224,6 @@ describe('SimulationEngine', () => {
       [innerNot, outerBuf],
     );
 
-    // Buffer: two NOTs in series should output the input value.
-    // With tick-based simulation it takes 2 ticks for a change to fully propagate
-    // through two gate layers.
     engine.setInput('src', true);
     engine.tick();
     engine.tick();
@@ -241,5 +233,59 @@ describe('SimulationEngine', () => {
     engine.tick();
     engine.tick();
     expect(engine.getPortValue('sink', 'in')).toBe(false);
+  });
+
+  it('returns false for nonexistent node port', () => {
+    const engine = new SimulationEngine({ nodes: [], wires: [] });
+    expect(engine.getPortValue('nonexistent', 'out')).toBe(false);
+  });
+
+  it('throws when setInput called on non-INPUT node', () => {
+    const engine = new SimulationEngine({
+      nodes: [{ id: 'and1', type: NodeType.AND }],
+      wires: [],
+    });
+    expect(() => engine.setInput('and1', true)).toThrow('not an INPUT node');
+  });
+
+  it('handles empty circuit gracefully', () => {
+    const engine = new SimulationEngine({ nodes: [], wires: [] });
+    expect(() => engine.tick()).not.toThrow();
+  });
+
+  it('evaluates disconnected gates (no input wires) as false', () => {
+    const engine = new SimulationEngine({
+      nodes: [
+        { id: 'and1', type: NodeType.AND },
+        { id: 'not1', type: NodeType.NOT },
+        { id: 'or1', type: NodeType.OR },
+        { id: 'xor1', type: NodeType.XOR },
+      ],
+      wires: [],
+    });
+    engine.tick();
+    expect(engine.getPortValue('and1', 'out')).toBe(false);
+    expect(engine.getPortValue('not1', 'out')).toBe(true); // NOT with no input => in=false => out=true
+    expect(engine.getPortValue('or1', 'out')).toBe(false);
+    expect(engine.getPortValue('xor1', 'out')).toBe(false);
+  });
+
+  it('getPortValue on input port traces wire to source', () => {
+    const engine = new SimulationEngine({
+      nodes: [
+        { id: 'in1', type: NodeType.INPUT },
+        { id: 'and1', type: NodeType.AND },
+      ],
+      wires: [
+        { id: 'w1', sourceNodeId: 'in1', sourcePortId: 'out', targetNodeId: 'and1', targetPortId: 'a' },
+      ],
+    });
+    // Before tick, all values are false
+    expect(engine.getPortValue('and1', 'a')).toBe(false);
+
+    engine.setInput('in1', true);
+    engine.tick();
+    // After tick, AND's input port 'a' should trace wire to in1's output port which is true
+    expect(engine.getPortValue('and1', 'a')).toBe(true);
   });
 });

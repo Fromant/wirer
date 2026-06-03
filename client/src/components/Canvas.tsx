@@ -83,6 +83,7 @@ export function Canvas() {
   const mainRef = useRef<Container>(new Container());
   const gridGfx = useRef<Graphics>(new Graphics());
   const wireGfx = useRef<Graphics>(new Graphics());
+  const selRectGfx = useRef<Graphics>(new Graphics());
   const tempGfx = useRef<Graphics>(new Graphics());
   const nodeLayer = useRef<Container>(new Container());
 
@@ -95,6 +96,7 @@ export function Canvas() {
   const tempWireEnd = useRef<{ x: number; y: number } | null>(null);
   const hoveredPort = useRef<{ nodeId: string; portId: string } | null>(null);
   const selRectStart = useRef<{ x: number; y: number } | null>(null);
+  const selRectEndRef = useRef<{ x: number; y: number } | null>(null);
   const didDrag = useRef(false);
   const needsFullRedraw = useRef(true);
 
@@ -387,6 +389,36 @@ export function Canvas() {
   }, []);
 
   // -------------------------------------------------------
+  //  Selection rectangle visual
+  // -------------------------------------------------------
+  const drawSelRect = useCallback(() => {
+    const g = selRectGfx.current;
+    g.clear();
+    if (!selRectStart.current || !didDrag.current) return;
+    const state = useCircuitStore.getState();
+    const { viewport } = state;
+    const app = appRef.current;
+    if (!app) return;
+
+    // Get current world pos from pointer — compute from viewport center + offset
+    // Instead, we store endWorld in a ref set during pointermove
+    const start = selRectStart.current;
+    const end = selRectEndRef.current;
+    if (!end) return;
+
+    const sx = Math.min(start.x, end.x);
+    const sy = Math.min(start.y, end.y);
+    const ex = Math.max(start.x, end.x);
+    const ey = Math.max(start.y, end.y);
+
+    const zoom = viewport.zoom;
+    g.clear();
+    g.rect(sx, sy, ex - sx, ey - sy);
+    g.fill({ color: 0x63b3ed, alpha: 0.1 });
+    g.stroke({ width: Math.max(0.5, 1 / zoom), color: 0x63b3ed, alpha: 0.5 });
+  }, []);
+
+  // -------------------------------------------------------
   //  Full sync (called when store changes meaningfully)
   // -------------------------------------------------------
   const sync = useCallback(() => {
@@ -446,6 +478,7 @@ export function Canvas() {
 
       mainRef.current.addChild(gridGfx.current);
       mainRef.current.addChild(wireGfx.current);
+      mainRef.current.addChild(selRectGfx.current);
       mainRef.current.addChild(nodeLayer.current);
       mainRef.current.addChild(tempGfx.current);
 
@@ -504,6 +537,7 @@ export function Canvas() {
 
       // --- Pointer events (PIXI) ---
       app.stage.eventMode = 'static';
+      app.stage.hitArea = app.screen;
 
       app.stage.on('pointerdown', (e) => {
         const state = useCircuitStore.getState();
@@ -615,7 +649,11 @@ export function Canvas() {
           return;
         }
 
-        if (selRectStart.current) didDrag.current = true;
+        if (selRectStart.current) {
+          didDrag.current = true;
+          selRectEndRef.current = { x: world.x, y: world.y };
+          drawSelRect();
+        }
       });
 
       app.stage.on('pointerup', (e) => {
@@ -707,6 +745,8 @@ export function Canvas() {
           syncNodeDisplays();
         }
         selRectStart.current = null;
+        selRectEndRef.current = null;
+        selRectGfx.current.clear();
       });
 
       app.stage.on('pointerupoutside', () => {
@@ -718,6 +758,8 @@ export function Canvas() {
           dragRef.current = null;
         }
         selRectStart.current = null;
+        selRectEndRef.current = null;
+        selRectGfx.current.clear();
         const state = useCircuitStore.getState();
         if (state.wireInProgress) {
           state.setWireInProgress(null);
@@ -741,6 +783,7 @@ export function Canvas() {
       // Resize
       const ro = new ResizeObserver(() => {
         app.renderer.resize(container.clientWidth, container.clientHeight);
+        app.stage.hitArea = app.screen;
         sync();
       });
       ro.observe(container);

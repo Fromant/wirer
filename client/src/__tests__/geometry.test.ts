@@ -3,6 +3,11 @@ import {
   getNodePorts,
   getPortPosition,
   getWireControlPoints,
+  getPortsByDirection,
+  snapToGrid,
+  distanceToSegment,
+  createNodeId,
+  createWireId,
   NODE_WIDTH,
   NODE_HEIGHT,
   PORT_RADIUS,
@@ -92,6 +97,13 @@ describe('getPortPosition', () => {
     expect(pos.x).toBe(NODE_WIDTH); // output port is on right edge
     expect(pos.y).toBe(NODE_HEIGHT / 2);
   });
+
+  it('handles node with undefined position using defaults', () => {
+    const ports = getNodePorts(NodeType.OUTPUT);
+    const pos = getPortPosition({ id: 'n1', type: NodeType.OUTPUT }, ports[0]);
+    expect(pos.x).toBe(0);
+    expect(pos.y).toBe(NODE_HEIGHT / 2);
+  });
 });
 
 describe('getWireControlPoints', () => {
@@ -116,5 +128,77 @@ describe('getWireControlPoints', () => {
   it('minimum offset is 40', () => {
     const [cp1] = getWireControlPoints(0, 0, 10, 0);
     expect(cp1.x - 0).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe('getPortsByDirection', () => {
+  const ports = [
+    { id: 'a', label: 'A', direction: 'input' as const, index: 0, total: 2 },
+    { id: 'b', label: 'B', direction: 'input' as const, index: 1, total: 2 },
+    { id: 'out', label: 'Out', direction: 'output' as const, index: 0, total: 1 },
+  ];
+
+  it('returns only input ports', () => {
+    const inputs = getPortsByDirection(ports, 'input');
+    expect(inputs).toHaveLength(2);
+    expect(inputs.every(p => p.direction === 'input')).toBe(true);
+  });
+
+  it('returns only output ports', () => {
+    const outputs = getPortsByDirection(ports, 'output');
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0].id).toBe('out');
+  });
+
+  it('returns empty array when no ports match', () => {
+    expect(getPortsByDirection([], 'input')).toEqual([]);
+  });
+});
+
+describe('snapToGrid', () => {
+  it('snaps to nearest grid multiple', () => {
+    expect(snapToGrid(0)).toBe(0);
+    expect(snapToGrid(39)).toBe(40);
+    expect(snapToGrid(40)).toBe(40);
+    expect(snapToGrid(41)).toBe(40);
+    expect(snapToGrid(79)).toBe(80);
+    expect(Math.abs(snapToGrid(-1))).toBe(0);
+    expect(snapToGrid(-39)).toBe(-40);
+    expect(snapToGrid(-40)).toBe(-40);
+    expect(snapToGrid(-41)).toBe(-40);
+  });
+});
+
+describe('distanceToSegment', () => {
+  it('returns 0 for point on segment', () => {
+    expect(distanceToSegment(50, 0, 0, 0, 100, 0)).toBe(0);
+  });
+
+  it('returns perpendicular distance for point off segment', () => {
+    expect(distanceToSegment(50, 10, 0, 0, 100, 0)).toBe(10);
+  });
+
+  it('handles zero-length segment (point distance)', () => {
+    const d = distanceToSegment(10, 20, 5, 5, 5, 5);
+    expect(d).toBeCloseTo(Math.hypot(5, 15));
+  });
+
+  it('clamps t to [0,1] for points beyond segment endpoints', () => {
+    const d1 = distanceToSegment(-10, 0, 0, 0, 100, 0);
+    expect(d1).toBe(10);
+    const d2 = distanceToSegment(110, 0, 0, 0, 100, 0);
+    expect(d2).toBe(10);
+  });
+});
+
+describe('createNodeId / createWireId', () => {
+  it('generates IDs with correct prefix', () => {
+    expect(createNodeId()).toMatch(/^n_[a-f0-9]+$/);
+    expect(createWireId()).toMatch(/^w_[a-f0-9]+$/);
+  });
+
+  it('generates unique IDs', () => {
+    const ids = new Set(Array.from({ length: 10 }, () => createNodeId()));
+    expect(ids.size).toBe(10);
   });
 });

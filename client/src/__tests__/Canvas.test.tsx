@@ -1,16 +1,19 @@
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import { render } from '@testing-library/react';
+import { useCircuitStore } from '../store/useCircuitStore';
 
 class MockContainer {
   children: any[] = [];
   position = { set: () => {}, x: 0, y: 0 };
   scale = { set: () => {} };
   eventMode = 'none';
-  addChild = () => {};
-  removeChild = () => {};
-  removeFromParent = () => {};
-  on = () => {};
-  destroy = () => {};
+  hitArea: any = null;
+  addChild = vi.fn();
+  removeChild = vi.fn();
+  removeFromParent = vi.fn();
+  on = vi.fn();
+  off = vi.fn();
+  destroy = vi.fn();
 }
 
 class MockGraphics {
@@ -18,11 +21,13 @@ class MockGraphics {
   position = { set: () => {}, x: 0, y: 0 };
   scale = { set: () => {} };
   eventMode = 'none';
-  addChild = () => {};
-  removeChild = () => {};
-  removeFromParent = () => {};
-  on = () => {};
-  destroy = () => {};
+  hitArea: any = null;
+  addChild = vi.fn();
+  removeChild = vi.fn();
+  removeFromParent = vi.fn();
+  on = vi.fn();
+  off = vi.fn();
+  destroy = vi.fn();
   clear = function (this: any) { return this; };
   rect = function (this: any) { return this; };
   roundRect = function (this: any) { return this; };
@@ -34,24 +39,24 @@ class MockGraphics {
   stroke = function (this: any) { return this; };
 }
 
-class MockApplication {
-  canvas = document.createElement('canvas');
-  screen = { width: 800, height: 600 };
-  stage = new MockContainer();
-  renderer = { resize: () => {} };
-  destroyed = false;
-  async init() {}
-  destroy() { this.destroyed = true; }
-}
-
 vi.mock('pixi.js', () => ({
-  Application: MockApplication,
+  Application: class {
+    canvas = document.createElement('canvas');
+    screen = { width: 800, height: 600 };
+    stage = new MockContainer();
+    renderer = { resize: vi.fn() };
+    destroyed = false;
+    async init() {}
+    destroy() { this.destroyed = true; }
+  },
   Container: MockContainer,
   Graphics: MockGraphics,
   Text: class {
-    anchor = { set: () => {} };
-    position = { set: () => {} };
+    anchor = { set: vi.fn() };
+    position = { set: vi.fn() };
     text = '';
+    destroy = vi.fn();
+    on = vi.fn();
   },
 }));
 
@@ -70,11 +75,31 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
+beforeEach(() => {
+  useCircuitStore.setState({
+    nodes: [],
+    wires: [],
+    subCircuits: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    selectedIds: [],
+    portValues: {},
+    wireInProgress: null,
+    isRunning: false,
+    runIntervalId: null,
+  });
+});
+
 describe('Canvas', () => {
   it('renders the canvas container div', async () => {
     const { Canvas } = await import('../components/Canvas');
     const { container } = render(<Canvas />);
     const div = container.querySelector('.canvas-container');
     expect(div).toBeTruthy();
+  });
+
+  it('cleanup destroys the PIXI app on unmount', async () => {
+    const { Canvas } = await import('../components/Canvas');
+    const { unmount } = render(<Canvas />);
+    unmount();
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { useCircuitStore } from '../store/useCircuitStore';
-import { NodeType } from '@core/types';
+import { NodeType, SubCircuitDef } from '@core/types';
 
 // Helper to get fresh state
 const state = () => useCircuitStore.getState();
@@ -30,8 +30,8 @@ describe('addNode', () => {
     const nodes = state().nodes;
     expect(nodes).toHaveLength(1);
     expect(nodes[0].type).toBe(NodeType.AND);
-    expect(nodes[0].x).toBe(340); // snap(400) = 400, 400 - 60
-    expect(nodes[0].y).toBe(290); // snap(300) = 320, 320 - 30
+    expect(nodes[0].x).toBe(340);
+    expect(nodes[0].y).toBe(290);
     expect(nodes[0].id).toBeTruthy();
     expect(nodes[0].label).toBe('AND');
   });
@@ -50,6 +50,21 @@ describe('addNode', () => {
     expect(state().nodes[0].subCircuitId).toBe('sub_1');
     expect(state().nodes[0].type).toBe(NodeType.SUBCIRCUIT);
   });
+
+  it('snaps position to grid for all gate types', () => {
+    // snapToGrid(405)=400, 400-60=340; snapToGrid(295)=280, 280-30=250
+    state().addNode(NodeType.OR, 405, 295);
+    // snapToGrid(415)=400, 400-60=340; snapToGrid(305)=320, 320-30=290
+    state().addNode(NodeType.XOR, 415, 305);
+    // snapToGrid(425)=440, 440-60=380; snapToGrid(315)=320, 320-30=290
+    state().addNode(NodeType.NOT, 425, 315);
+    expect(state().nodes[0].x).toBe(340);
+    expect(state().nodes[0].y).toBe(250);
+    expect(state().nodes[1].x).toBe(340);
+    expect(state().nodes[1].y).toBe(290);
+    expect(state().nodes[2].x).toBe(380);
+    expect(state().nodes[2].y).toBe(290);
+  });
 });
 
 describe('updateNodePosition', () => {
@@ -57,8 +72,15 @@ describe('updateNodePosition', () => {
     state().addNode(NodeType.AND, 400, 300);
     const id = state().nodes[0].id;
     state().updateNodePosition(id, 500, 400);
-    expect(state().nodes[0].x).toBe(460); // snap(500) = 520, 520 - 60
-    expect(state().nodes[0].y).toBe(370); // snap(400) = 400, 400 - 30
+    expect(state().nodes[0].x).toBe(460);
+    expect(state().nodes[0].y).toBe(370);
+  });
+
+  it('does nothing for nonexistent node ID', () => {
+    state().addNode(NodeType.AND, 400, 300);
+    state().updateNodePosition('nonexistent', 500, 400);
+    expect(state().nodes).toHaveLength(1);
+    expect(state().nodes[0].x).toBe(340);
   });
 });
 
@@ -96,6 +118,13 @@ describe('addWire', () => {
     const ok = state().addWire('nonexistent', 'out', 'also_fake', 'a');
     expect(ok).toBe(false);
   });
+
+  it('accepts wire between SUBCIRCUIT ports', () => {
+    state().addNode(NodeType.SUBCIRCUIT, 0, 0);
+    state().addNode(NodeType.AND, 200, 0);
+    const ok = state().addWire(state().nodes[0].id, 'out', state().nodes[1].id, 'a');
+    expect(ok).toBe(true);
+  });
 });
 
 describe('removeSelected', () => {
@@ -113,6 +142,113 @@ describe('removeSelected', () => {
     expect(state().wires).toHaveLength(0);
     expect(state().selectedIds).toHaveLength(0);
   });
+
+  it('removes selected wires and preserves input values', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.AND, 200, 0);
+    const [src, tgt] = state().nodes;
+    state().addWire(src.id, 'out', tgt.id, 'a');
+
+    state().toggleInputValue(src.id);
+    const inputKey = `input:${src.id}`;
+    expect(state().portValues[inputKey]).toBe(true);
+
+    state().setSelectedIds([state().wires[0].id]);
+    state().removeSelected();
+
+    expect(state().wires).toHaveLength(0);
+    expect(state().portValues[inputKey]).toBe(true);
+    expect(state().selectedIds).toHaveLength(0);
+  });
+
+  it('clears portValues of deleted INPUT nodes', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.OUTPUT, 200, 0);
+    const [src] = state().nodes;
+    state().toggleInputValue(src.id);
+    state().setSelectedIds([src.id]);
+    state().removeSelected();
+    expect(state().portValues).toEqual({});
+  });
+
+  it('is a no-op when nothing is selected', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().removeSelected();
+    expect(state().nodes).toHaveLength(1);
+  });
+
+  it('removes mixed selection of nodes and wires', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.AND, 200, 0);
+    state().addNode(NodeType.OUTPUT, 400, 0);
+    const [src, gate, sink] = state().nodes;
+    state().addWire(src.id, 'out', gate.id, 'a');
+    state().addWire(gate.id, 'out', sink.id, 'in');
+    // Select the AND gate and the first wire
+    state().setSelectedIds([gate.id, state().wires[0].id]);
+    state().removeSelected();
+    expect(state().nodes).toHaveLength(2);
+    expect(state().nodes.find(n => n.id === gate.id)).toBeUndefined();
+    expect(state().wires).toHaveLength(0);
+  });
+});
+
+describe('selection', () => {
+  it('setSelectedIds([]) clears all selection including wires', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.AND, 200, 0);
+    const [src, tgt] = state().nodes;
+    state().addWire(src.id, 'out', tgt.id, 'a');
+    const wire = state().wires[0];
+
+    state().setSelectedIds([src.id, wire.id]);
+    expect(state().selectedIds).toEqual([src.id, wire.id]);
+
+    state().setSelectedIds([]);
+    expect(state().selectedIds).toEqual([]);
+  });
+
+  it('selecting a node deselects previously selected wire', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.AND, 200, 0);
+    const [src, tgt] = state().nodes;
+    state().addWire(src.id, 'out', tgt.id, 'a');
+    const wire = state().wires[0];
+
+    state().setSelectedIds([wire.id]);
+    expect(state().selectedIds).toEqual([wire.id]);
+
+    state().setSelectedIds([src.id]);
+    expect(state().selectedIds).toEqual([src.id]);
+  });
+
+  it('Shift+click adds to selection without removing existing', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.OUTPUT, 200, 0);
+    const [n1, n2] = state().nodes;
+
+    state().setSelectedIds([n1.id]);
+    const s = new Set(state().selectedIds);
+    s.add(n2.id);
+    state().setSelectedIds(Array.from(s));
+
+    expect(state().selectedIds).toContain(n1.id);
+    expect(state().selectedIds).toContain(n2.id);
+    expect(state().selectedIds).toHaveLength(2);
+  });
+
+  it('deselect with Shift+click removes node from selection', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.OUTPUT, 200, 0);
+    const [n1, n2] = state().nodes;
+
+    state().setSelectedIds([n1.id, n2.id]);
+    const s = new Set(state().selectedIds);
+    s.delete(n1.id);
+    state().setSelectedIds(Array.from(s));
+
+    expect(state().selectedIds).toEqual([n2.id]);
+  });
 });
 
 describe('step', () => {
@@ -126,16 +262,13 @@ describe('step', () => {
     state().addWire(n[1].id, 'out', n[2].id, 'b');
     state().addWire(n[2].id, 'out', n[3].id, 'in');
 
-    // Both inputs false → output false
     state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(false);
 
-    // Toggle first input true → still false (AND)
     state().toggleInputValue(n[0].id);
     state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(false);
 
-    // Toggle second input true → now true
     state().toggleInputValue(n[1].id);
     state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(true);
@@ -158,8 +291,62 @@ describe('step', () => {
     expect(state().portValues[`${n[2].id}:in`]).toBe(true);
   });
 
+  it('OR gate output via store', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.INPUT, 0, 100);
+    state().addNode(NodeType.OR, 200, 50);
+    state().addNode(NodeType.OUTPUT, 400, 50);
+    const n = state().nodes;
+    state().addWire(n[0].id, 'out', n[2].id, 'a');
+    state().addWire(n[1].id, 'out', n[2].id, 'b');
+    state().addWire(n[2].id, 'out', n[3].id, 'in');
+
+    state().step();
+    expect(state().portValues[`${n[3].id}:in`]).toBe(false);
+
+    state().toggleInputValue(n[0].id);
+    state().step();
+    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
+  });
+
+  it('XOR gate output via store', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.INPUT, 0, 100);
+    state().addNode(NodeType.XOR, 200, 50);
+    state().addNode(NodeType.OUTPUT, 400, 50);
+    const n = state().nodes;
+    state().addWire(n[0].id, 'out', n[2].id, 'a');
+    state().addWire(n[1].id, 'out', n[2].id, 'b');
+    state().addWire(n[2].id, 'out', n[3].id, 'in');
+
+    state().toggleInputValue(n[0].id); // one true
+    state().step();
+    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
+
+    state().toggleInputValue(n[1].id); // both true
+    state().step();
+    expect(state().portValues[`${n[3].id}:in`]).toBe(false);
+  });
+
   it('does not crash on empty circuit', () => {
     expect(() => state().step()).not.toThrow();
+  });
+
+  it('preserves input values between steps', () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.AND, 200, 0);
+    state().addNode(NodeType.OUTPUT, 400, 0);
+    const n = state().nodes;
+    state().addWire(n[0].id, 'out', n[1].id, 'a');
+    state().addWire(n[1].id, 'out', n[2].id, 'in');
+
+    state().toggleInputValue(n[0].id);
+    state().step();
+    const outKey = `${n[2].id}:in`;
+    expect(state().portValues[outKey]).toBe(false); // AND with only one input true => false
+
+    state().step(); // step again without toggling
+    expect(state().portValues[`input:${n[0].id}`]).toBe(true); // input still true
   });
 });
 
@@ -172,6 +359,14 @@ describe('toggleInputValue', () => {
     expect(state().portValues[`input:${id}`]).toBe(true);
     state().toggleInputValue(id);
     expect(state().portValues[`input:${id}`]).toBe(false);
+  });
+
+  it('sets input:value for any node type (store does not validate)', () => {
+    state().addNode(NodeType.AND, 0, 0);
+    const id = state().nodes[0].id;
+    state().toggleInputValue(id);
+    // toggleInputValue does not check node type - it sets the key regardless
+    expect(state().portValues[`input:${id}`]).toBe(true);
   });
 });
 
@@ -187,12 +382,39 @@ describe('toggleRun', () => {
     expect(state().isRunning).toBe(false);
     expect(state().runIntervalId).toBeNull();
   });
+
+  it('interval calls step() repeatedly', () => {
+    const stepSpy = vi.spyOn(useCircuitStore.getState(), 'step');
+    state().toggleRun();
+    vi.advanceTimersByTime(600); // 3 ticks at 200ms
+    expect(stepSpy).toHaveBeenCalledTimes(3);
+    stepSpy.mockRestore();
+  });
+
+  it('calling toggleRun twice does not start multiple intervals', () => {
+    state().toggleRun();
+    const firstId = state().runIntervalId;
+    state().toggleRun();
+    state().toggleRun();
+    expect(state().isRunning).toBe(true);
+    // Verify step is only called by the current interval
+    const stepSpy = vi.spyOn(useCircuitStore.getState(), 'step');
+    vi.advanceTimersByTime(200);
+    expect(stepSpy).toHaveBeenCalledTimes(1);
+    stepSpy.mockRestore();
+    state().toggleRun();
+  });
 });
 
 describe('setViewport', () => {
   it('updates viewport state', () => {
     state().setViewport({ x: 100, y: 200, zoom: 2 });
     expect(state().viewport).toEqual({ x: 100, y: 200, zoom: 2 });
+  });
+
+  it('handles zoom below 1', () => {
+    state().setViewport({ x: 0, y: 0, zoom: 0.5 });
+    expect(state().viewport.zoom).toBe(0.5);
   });
 });
 
@@ -202,5 +424,49 @@ describe('wireInProgress', () => {
     expect(state().wireInProgress).toEqual({ sourceNodeId: 'n1', sourcePortId: 'out' });
     state().setWireInProgress(null);
     expect(state().wireInProgress).toBeNull();
+  });
+});
+
+describe('subCircuit step', () => {
+  it('evaluates subcircuit via store step()', () => {
+    const andSub: SubCircuitDef = {
+      id: 'andSub', name: 'AND Gate',
+      circuit: {
+        nodes: [
+          { id: 'in_a', type: NodeType.INPUT },
+          { id: 'in_b', type: NodeType.INPUT },
+          { id: 'inner_and', type: NodeType.AND },
+          { id: 'out_y', type: NodeType.OUTPUT },
+        ],
+        wires: [
+          { id: 'w1', sourceNodeId: 'in_a', sourcePortId: 'out', targetNodeId: 'inner_and', targetPortId: 'a' },
+          { id: 'w2', sourceNodeId: 'in_b', sourcePortId: 'out', targetNodeId: 'inner_and', targetPortId: 'b' },
+          { id: 'w3', sourceNodeId: 'inner_and', sourcePortId: 'out', targetNodeId: 'out_y', targetPortId: 'in' },
+        ],
+      },
+      inputPins: [
+        { externalPortId: 'pin_a', internalNodeId: 'in_a', internalPortId: 'out' },
+        { externalPortId: 'pin_b', internalNodeId: 'in_b', internalPortId: 'out' },
+      ],
+      outputPins: [
+        { externalPortId: 'pin_y', internalNodeId: 'out_y', internalPortId: 'in' },
+      ],
+    };
+
+    useCircuitStore.setState({ subCircuits: [andSub] });
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.INPUT, 0, 100);
+    state().addNode(NodeType.SUBCIRCUIT, 200, 50, 'andSub');
+    state().addNode(NodeType.OUTPUT, 400, 50);
+    const n = state().nodes;
+
+    state().addWire(n[0].id, 'out', n[2].id, 'pin_a');
+    state().addWire(n[1].id, 'out', n[2].id, 'pin_b');
+    state().addWire(n[2].id, 'pin_y', n[3].id, 'in');
+
+    state().toggleInputValue(n[0].id);
+    state().toggleInputValue(n[1].id);
+    state().step();
+    expect(state().portValues[`${n[3].id}:in`]).toBe(true);
   });
 });
