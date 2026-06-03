@@ -3,6 +3,8 @@ import { NodeConfig, WireConfig, SubCircuitDef, CircuitData, NodeType } from '@c
 import { SimulationEngine } from '@core/SimulationEngine';
 import { getNodePorts, snapToGrid } from '../utils/geometry';
 
+const SIMULATE_URL = import.meta.env.VITE_SIMULATE_URL ?? 'http://localhost:1235/simulate';
+
 export interface WireInProgress {
   sourceNodeId: string;
   sourcePortId: string;
@@ -30,7 +32,7 @@ export interface CircuitStore {
   setSelectedIds: (ids: string[]) => void;
   setViewport: (vp: { x: number; y: number; zoom: number }) => void;
   setWireInProgress: (wip: WireInProgress | null) => void;
-  step: () => void;
+  step: () => Promise<void>;
   toggleRun: () => void;
   toggleInputValue: (nodeId: string) => void;
   groupToSubcircuit: (name: string) => void;
@@ -44,12 +46,18 @@ export interface CircuitStore {
   _yjsWiresMap?: import('yjs').Map<WireConfig>;
   _yjsSubCircuitsMap?: import('yjs').Map<SubCircuitDef>;
   _yjsPortValuesMap?: import('yjs').Map<boolean>;
+  _undoManager?: import('yjs').UndoManager;
   _setYjsMaps: (maps: {
     nodes: import('yjs').Map<NodeConfig>;
     wires: import('yjs').Map<WireConfig>;
     subCircuits: import('yjs').Map<SubCircuitDef>;
     portValues: import('yjs').Map<boolean>;
   }) => void;
+  _setUndoManager: (um: import('yjs').UndoManager) => void;
+  undo: () => void;
+  redo: () => void;
+  downloadSchema: () => void;
+  loadSchema: () => void;
 }
 
 const labelForType: Record<NodeType, string> = {
@@ -61,6 +69,67 @@ const labelForType: Record<NodeType, string> = {
   [NodeType.NOT]: 'NOT',
   [NodeType.SUBCIRCUIT]: 'SUBCIRCUIT',
 };
+
+async function simulateCircuit(
+  nodes: NodeConfig[],
+  wires: WireConfig[],
+  subCircuits: SubCircuitDef[],
+  portValues: Record<string, boolean>,
+): Promise<Record<string, boolean>> {
+  const runLocal = () => {
+    const circuitData: CircuitData = { nodes, wires };
+    const engine = new SimulationEngine(circuitData, subCircuits);
+
+    for (const node of nodes) {
+      if (node.type === NodeType.INPUT) {
+        const key = `input:${node.id}`;
+        const value = portValues[key] ?? false;
+        try { engine.setInput(node.id, value); } catch { /* ok */ }
+      }
+    }
+
+    for (let i = 0; i < nodes.length; i++) {
+      engine.tick();
+    }
+
+    const result: Record<string, boolean> = {};
+    for (const node of nodes) {
+      const ports = getNodePorts(node.type, node.subCircuitId, subCircuits);
+      for (const port of ports) {
+        try {
+          result[`${node.id}:${port.id}`] = engine.getPortValue(node.id, port.id);
+        } catch {
+          result[`${node.id}:${port.id}`] = false;
+        }
+      }
+      if (node.type === NodeType.INPUT) {
+        const key = `input:${node.id}`;
+        result[key] = portValues[key] ?? false;
+      }
+    }
+    return result;
+  };
+
+  // Try server first, fall back to local
+  try {
+    const resp = await fetch(SIMULATE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nodes,
+        wires,
+        subCircuits,
+        inputValues: portValues,
+      }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      return data.portValues as Record<string, boolean>;
+    }
+  } catch { /* server unavailable */ }
+
+  return runLocal();
+}
 
 export const useCircuitStore = create<CircuitStore>((set, get) => ({
   nodes: [],
@@ -78,6 +147,7 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   _yjsWiresMap: undefined,
   _yjsSubCircuitsMap: undefined,
   _yjsPortValuesMap: undefined,
+  _undoManager: undefined,
 
   _setYjsMaps(maps) {
     set({
@@ -88,6 +158,68 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
     });
   },
 
+  _setUndoManager(um) { set({ _undoManager: um }); },
+
+  undo() {
+    get()._undoManager?.undo();
+  },
+
+  redo() {
+    get()._undoManager?.redo();
+  },
+
+  downloadSchema() {
+    const { nodes, wires, subCircuits, portValues } = get();
+    const data = { nodes, wires, subCircuits, portValues };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'circuit.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  async loadSchema() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        const yjsNodes = get()._yjsNodesMap;
+        const yjsWires = get()._yjsWiresMap;
+        const yjsSubs = get()._yjsSubCircuitsMap;
+        const yjsPV = get()._yjsPortValuesMap;
+        if (yjsNodes && yjsWires && yjsSubs && yjsPV) {
+          yjsNodes.clear();
+          yjsWires.clear();
+          yjsSubs.clear();
+          yjsPV.clear();
+          for (const n of (data.nodes ?? [])) yjsNodes.set(n.id, n);
+          for (const w of (data.wires ?? [])) yjsWires.set(w.id, w);
+          for (const s of (data.subCircuits ?? [])) yjsSubs.set(s.id, s);
+          if (data.portValues) {
+            for (const [k, v] of Object.entries(data.portValues)) yjsPV.set(k, v as boolean);
+          }
+        } else {
+          set({
+            nodes: data.nodes ?? [],
+            wires: data.wires ?? [],
+            subCircuits: data.subCircuits ?? [],
+            portValues: data.portValues ?? {},
+          });
+        }
+      } catch (err) {
+        console.error('Failed to load schema:', err);
+      }
+    };
+    input.click();
+  },
+
   // --- Bulk setters (called by Yjs sync) ---
   _setNodes(nodes) { set({ nodes }); },
   _setWires(wires) { set({ wires }); },
@@ -95,6 +227,20 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   _setPortValues(pv) { set({ portValues: pv }); },
 
   // --- User actions (push to Yjs when available) ---
+  step: async () => {
+    const state = get();
+    const newValues = await simulateCircuit(state.nodes, state.wires, state.subCircuits, state.portValues);
+
+    const yjsPV = get()._yjsPortValuesMap;
+    if (yjsPV) {
+      for (const [k, v] of Object.entries(newValues)) {
+        yjsPV.set(k, v);
+      }
+    } else {
+      set({ portValues: newValues });
+    }
+  },
+
   addNode: (type, x, y, subCircuitId) => {
     const id = `n_${generateId()}`;
     const cx = snapToGrid(x);
@@ -196,52 +342,6 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
   setSelectedIds: (ids) => { set({ selectedIds: ids }); },
   setViewport: (vp) => { set({ viewport: vp }); },
   setWireInProgress: (wip) => { set({ wireInProgress: wip }); },
-
-  step: () => {
-    const state = get();
-    const circuitData: CircuitData = { nodes: state.nodes, wires: state.wires };
-    const engine = new SimulationEngine(circuitData, state.subCircuits);
-
-    for (const node of state.nodes) {
-      if (node.type === NodeType.INPUT) {
-        const key = `input:${node.id}`;
-        const value = state.portValues[key] ?? false;
-        try {
-          engine.setInput(node.id, value);
-        } catch {
-          // node might not exist in engine
-        }
-      }
-    }
-
-    engine.tick();
-
-    const newValues: Record<string, boolean> = {};
-    for (const node of state.nodes) {
-      const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
-      for (const port of ports) {
-        try {
-          const value = engine.getPortValue(node.id, port.id);
-          newValues[`${node.id}:${port.id}`] = value;
-        } catch {
-          newValues[`${node.id}:${port.id}`] = false;
-        }
-      }
-      if (node.type === NodeType.INPUT) {
-        const key = `input:${node.id}`;
-        newValues[key] = state.portValues[key] ?? false;
-      }
-    }
-
-    const yjsPV = get()._yjsPortValuesMap;
-    if (yjsPV) {
-      for (const [k, v] of Object.entries(newValues)) {
-        yjsPV.set(k, v);
-      }
-    } else {
-      set({ portValues: newValues });
-    }
-  },
 
   toggleRun: () => {
     const state = get();

@@ -20,6 +20,10 @@ export function Toolbar() {
   const removeSelected = useCircuitStore(s => s.removeSelected);
   const selectedIds = useCircuitStore(s => s.selectedIds);
   const groupToSubcircuit = useCircuitStore(s => s.groupToSubcircuit);
+  const undo = useCircuitStore(s => s.undo);
+  const redo = useCircuitStore(s => s.redo);
+  const downloadSchema = useCircuitStore(s => s.downloadSchema);
+  const loadSchema = useCircuitStore(s => s.loadSchema);
   const [showGroupDialog, setShowGroupDialog] = useState(false);
 
   const handleAddNode = useCallback((type: NodeType) => {
@@ -56,7 +60,19 @@ export function Toolbar() {
 
       <div className="separator" />
 
+      <span className="label">File</span>
+      <button onClick={downloadSchema} title="Download circuit as JSON">
+        Save
+      </button>
+      <button onClick={loadSchema} title="Load circuit from JSON file">
+        Load
+      </button>
+
+      <div className="separator" />
+
       <span className="label">Edit</span>
+      <button onClick={undo} title="Undo (Ctrl+Z)">Undo</button>
+      <button onClick={redo} title="Redo (Ctrl+Y)">Redo</button>
       <button
         onClick={() => setShowGroupDialog(true)}
         disabled={selectedIds.length < 2}

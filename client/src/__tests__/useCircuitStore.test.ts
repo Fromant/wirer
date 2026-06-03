@@ -256,7 +256,7 @@ describe('selection', () => {
 });
 
 describe('step', () => {
-  it('computes AND gate output', () => {
+  it('computes AND gate output', async () => {
     state().addNode(NodeType.INPUT, 0, 0);
     state().addNode(NodeType.INPUT, 0, 100);
     state().addNode(NodeType.AND, 200, 50);
@@ -266,19 +266,19 @@ describe('step', () => {
     state().addWire(n[1].id, 'out', n[2].id, 'b');
     state().addWire(n[2].id, 'out', n[3].id, 'in');
 
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(false);
 
     state().toggleInputValue(n[0].id);
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(false);
 
     state().toggleInputValue(n[1].id);
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(true);
   });
 
-  it('NOT gate inverts input', () => {
+  it('NOT gate inverts input', async () => {
     state().addNode(NodeType.INPUT, 0, 0);
     state().addNode(NodeType.NOT, 200, 0);
     state().addNode(NodeType.OUTPUT, 400, 0);
@@ -287,15 +287,15 @@ describe('step', () => {
     state().addWire(n[1].id, 'out', n[2].id, 'in');
 
     state().toggleInputValue(n[0].id); // set input true
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[2].id}:in`]).toBe(false);
 
     state().toggleInputValue(n[0].id); // set input false
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[2].id}:in`]).toBe(true);
   });
 
-  it('OR gate output via store', () => {
+  it('OR gate output via store', async () => {
     state().addNode(NodeType.INPUT, 0, 0);
     state().addNode(NodeType.INPUT, 0, 100);
     state().addNode(NodeType.OR, 200, 50);
@@ -305,15 +305,15 @@ describe('step', () => {
     state().addWire(n[1].id, 'out', n[2].id, 'b');
     state().addWire(n[2].id, 'out', n[3].id, 'in');
 
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(false);
 
     state().toggleInputValue(n[0].id);
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(true);
   });
 
-  it('XOR gate output via store', () => {
+  it('XOR gate output via store', async () => {
     state().addNode(NodeType.INPUT, 0, 0);
     state().addNode(NodeType.INPUT, 0, 100);
     state().addNode(NodeType.XOR, 200, 50);
@@ -324,19 +324,19 @@ describe('step', () => {
     state().addWire(n[2].id, 'out', n[3].id, 'in');
 
     state().toggleInputValue(n[0].id); // one true
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(true);
 
     state().toggleInputValue(n[1].id); // both true
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(false);
   });
 
-  it('does not crash on empty circuit', () => {
-    expect(() => state().step()).not.toThrow();
+  it('does not crash on empty circuit', async () => {
+    await expect(state().step()).resolves.toBeUndefined();
   });
 
-  it('preserves input values between steps', () => {
+  it('preserves input values between steps', async () => {
     state().addNode(NodeType.INPUT, 0, 0);
     state().addNode(NodeType.AND, 200, 0);
     state().addNode(NodeType.OUTPUT, 400, 0);
@@ -345,11 +345,11 @@ describe('step', () => {
     state().addWire(n[1].id, 'out', n[2].id, 'in');
 
     state().toggleInputValue(n[0].id);
-    state().step();
+    await state().step();
     const outKey = `${n[2].id}:in`;
     expect(state().portValues[outKey]).toBe(false); // AND with only one input true => false
 
-    state().step(); // step again without toggling
+    await state().step(); // step again without toggling
     expect(state().portValues[`input:${n[0].id}`]).toBe(true); // input still true
   });
 });
@@ -431,8 +431,82 @@ describe('wireInProgress', () => {
   });
 });
 
+describe('cascaded gates (multi-tick)', () => {
+  it('propagates signal through AND -> OR -> output chain', async () => {
+    // Two inputs -> AND -> one input of OR -> Output
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.INPUT, 0, 100);
+    state().addNode(NodeType.AND, 200, 50);
+    state().addNode(NodeType.OR, 400, 50);
+    state().addNode(NodeType.OUTPUT, 600, 50);
+    const [in1, in2, andGate, orGate, out] = state().nodes;
+    state().addWire(in1.id, 'out', andGate.id, 'a');
+    state().addWire(in2.id, 'out', andGate.id, 'b');
+    state().addWire(andGate.id, 'out', orGate.id, 'a');
+    state().addWire(orGate.id, 'out', out.id, 'in');
+
+    state().toggleInputValue(in1.id);
+    state().toggleInputValue(in2.id);
+    await state().step();
+    expect(state().portValues[`${out.id}:in`]).toBe(true);
+  });
+
+  it('propagates through 3-layer cascade: AND -> OR -> NOT -> output', async () => {
+    state().addNode(NodeType.INPUT, 0, 0);
+    state().addNode(NodeType.INPUT, 0, 100);
+    state().addNode(NodeType.AND, 200, 50);
+    state().addNode(NodeType.OR, 400, 50);
+    state().addNode(NodeType.NOT, 600, 50);
+    state().addNode(NodeType.OUTPUT, 800, 50);
+    const [in1, in2, andG, orG, notG, out] = state().nodes;
+    state().addWire(in1.id, 'out', andG.id, 'a');
+    state().addWire(in2.id, 'out', andG.id, 'b');
+    state().addWire(andG.id, 'out', orG.id, 'a');
+    state().addWire(orG.id, 'out', notG.id, 'in');
+    state().addWire(notG.id, 'out', out.id, 'in');
+
+    // AND true, OR true, NOT true → false
+    state().toggleInputValue(in1.id);
+    state().toggleInputValue(in2.id);
+    await state().step();
+    expect(state().portValues[`${out.id}:in`]).toBe(false);
+
+    // flip one input → AND false → OR false → NOT false → true
+    state().toggleInputValue(in1.id);
+    await state().step();
+    expect(state().portValues[`${out.id}:in`]).toBe(true);
+  });
+});
+
+describe('undo / redo', () => {
+  it('undo and redo do not crash when no undo manager', () => {
+    expect(() => { state().undo(); state().redo(); }).not.toThrow();
+  });
+
+  it('undo and redo do not crash with undefined undoManager', () => {
+    useCircuitStore.setState({ _undoManager: undefined as any });
+    expect(() => { state().undo(); state().redo(); }).not.toThrow();
+  });
+});
+
+describe('downloadSchema / loadSchema', () => {
+  it('downloadSchema creates and triggers anchor element', () => {
+    const createSpy = vi.spyOn(document, 'createElement');
+    state().downloadSchema();
+    expect(createSpy).toHaveBeenCalledWith('a');
+    createSpy.mockRestore();
+  });
+
+  it('loadSchema creates file input element', () => {
+    const createSpy = vi.spyOn(document, 'createElement');
+    state().loadSchema();
+    expect(createSpy).toHaveBeenCalledWith('input');
+    createSpy.mockRestore();
+  });
+});
+
 describe('subCircuit step', () => {
-  it('evaluates subcircuit via store step()', () => {
+  it('evaluates subcircuit via store step()', async () => {
     const andSub: SubCircuitDef = {
       id: 'andSub', name: 'AND Gate',
       circuit: {
@@ -470,7 +544,7 @@ describe('subCircuit step', () => {
 
     state().toggleInputValue(n[0].id);
     state().toggleInputValue(n[1].id);
-    state().step();
+    await state().step();
     expect(state().portValues[`${n[3].id}:in`]).toBe(true);
   });
 });

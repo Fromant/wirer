@@ -18,8 +18,11 @@ import { NodeConfig, NodeType } from '@core/types';
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 5;
 const ZOOM_STEP = 1.1;
+const CHUNK_CELLS = 64;
+const CHUNK_PX = CHUNK_CELLS * GRID_SIZE; // 2560px
 const COLORS = {
-  grid: 0x3b5a8c,
+  grid: 0x4a7db5,
+  gridChunk: 0x6ba3e0,
   nodeBg: 0x0f3460,
   nodeBorder: 0x533483,
   nodeSelected: 0xf6ad55,
@@ -377,6 +380,7 @@ export function Canvas() {
     const right = (sw - vx) / zoom;
     const bottom = (sh - vy) / zoom;
 
+    // Regular grid lines
     const sx = Math.floor(left / GRID_SIZE) * GRID_SIZE;
     const sy = Math.floor(top / GRID_SIZE) * GRID_SIZE;
     for (let x = sx; x <= right; x += GRID_SIZE) {
@@ -385,7 +389,18 @@ export function Canvas() {
     for (let y = sy; y <= bottom; y += GRID_SIZE) {
       g.moveTo(left, y).lineTo(right, y);
     }
-    g.stroke({ width: Math.max(0.5, 1 / zoom), color: COLORS.grid, alpha: 0.3 });
+    g.stroke({ width: Math.max(0.5, 1 / zoom), color: COLORS.grid, alpha: 0.4 });
+
+    // Chunk borders (every CHUNK_CELLS grid cells)
+    const csx = Math.floor(left / CHUNK_PX) * CHUNK_PX;
+    const csy = Math.floor(top / CHUNK_PX) * CHUNK_PX;
+    for (let x = csx; x <= right; x += CHUNK_PX) {
+      g.moveTo(x, top).lineTo(x, bottom);
+    }
+    for (let y = csy; y <= bottom; y += CHUNK_PX) {
+      g.moveTo(left, y).lineTo(right, y);
+    }
+    g.stroke({ width: Math.max(1.5, 3 / zoom), color: COLORS.gridChunk, alpha: 0.6 });
   }, []);
 
   // -------------------------------------------------------
