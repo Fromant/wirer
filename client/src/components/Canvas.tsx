@@ -19,7 +19,7 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 5;
 const ZOOM_STEP = 1.1;
 const COLORS = {
-  grid: 0x1e2d50,
+  grid: 0x3b5a8c,
   nodeBg: 0x0f3460,
   nodeBorder: 0x533483,
   nodeSelected: 0xf6ad55,

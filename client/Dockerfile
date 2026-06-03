@@ -1,7 +1,7 @@
 FROM node:20-alpine AS builder
 WORKDIR /app
 COPY client/package*.json ./client/
-RUN cd client && npm ci
+RUN cd client && npm ci --no-audit --no-fund
 COPY client/ ./client/
 COPY src/ ./src/
 RUN cd client && npx vite build
