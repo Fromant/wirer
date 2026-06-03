@@ -7,111 +7,233 @@ import {
   PORT_RADIUS,
   getNodePorts,
   getPortPosition,
-  getPortsByDirection,
   getWireControlPoints,
-  PortInfo,
 } from '../utils/geometry';
 import { NodeConfig, NodeType } from '@core/types';
 
+// --- Constants ---
 const GRID_SIZE = 40;
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 5;
+const ZOOM_STEP = 1.1;
 const COLORS = {
   grid: 0x1e2d50,
   nodeBg: 0x0f3460,
   nodeBorder: 0x533483,
   nodeSelected: 0xf6ad55,
-  nodeText: '#e2e8f0',
   wireOff: 0x4a5568,
   wireOn: 0x48bb78,
   wireTemp: 0x63b3ed,
-  port: 0x63b3ed,
   portInput: 0x63b3ed,
   portOutput: 0xf6ad55,
-  portHover: '#ffffff',
+  portHover: 0xffffff,
 };
 
-interface DragState {
+// --- Types ---
+interface PortDisplay {
+  gfx: Graphics;
+  label?: Text;
+}
+
+interface NodeDisplay {
+  container: Container;
+  bg: Graphics;
+  label: Text;
+  ports: Map<string, PortDisplay>;
   nodeId: string;
-  offsetX: number;
-  offsetY: number;
+}
+
+interface DragState {
   worldStartX: number;
   worldStartY: number;
+  originals: Map<string, { x: number; y: number }>;
 }
 
 interface PanState {
   startX: number;
   startY: number;
-  viewportStartX: number;
-  viewportStartY: number;
+  vpStartX: number;
+  vpStartY: number;
 }
 
+// --- Helpers ---
+function screenToWorld(sx: number, sy: number, vp: { x: number; y: number; zoom: number }) {
+  return { x: (sx - vp.x) / vp.zoom, y: (sy - vp.y) / vp.zoom };
+}
+
+// --- Port geometry relative to node origin ---
+function getLocalPortPos(port: { index: number; total: number; direction: 'input' | 'output' }) {
+  const spacing = NODE_HEIGHT / (port.total + 1);
+  return {
+    x: port.direction === 'input' ? 0 : NODE_WIDTH,
+    y: spacing * (port.index + 1),
+  };
+}
+
+// --- Canvas component ---
 export function Canvas() {
   const containerRef = useRef<HTMLDivElement>(null);
   const appRef = useRef<Application | null>(null);
-  const mainContainerRef = useRef<Container | null>(null);
-  const gridGfxRef = useRef<Graphics | null>(null);
-  const wireGfxRef = useRef<Graphics | null>(null);
-  const nodeGfxRef = useRef<Graphics | null>(null);
-  const tempGfxRef = useRef<Graphics | null>(null);
+
+  // PIXI layer refs
+  const mainRef = useRef<Container>(new Container());
+  const gridGfx = useRef<Graphics>(new Graphics());
+  const wireGfx = useRef<Graphics>(new Graphics());
+  const tempGfx = useRef<Graphics>(new Graphics());
+  const nodeLayer = useRef<Container>(new Container());
+
+  // Persistent node displays
+  const nodeDisplays = useRef<Map<string, NodeDisplay>>(new Map());
+
+  // Interaction state
   const dragRef = useRef<DragState | null>(null);
   const panRef = useRef<PanState | null>(null);
-  const tempWireTargetRef = useRef<{ x: number; y: number } | null>(null);
-  const hoveredPortRef = useRef<{ nodeId: string; portId: string } | null>(null);
-  const selectionRectRef = useRef<{ x: number; y: number } | null>(null);
+  const tempWireEnd = useRef<{ x: number; y: number } | null>(null);
+  const hoveredPort = useRef<{ nodeId: string; portId: string } | null>(null);
+  const selRectStart = useRef<{ x: number; y: number } | null>(null);
+  const didDrag = useRef(false);
+  const needsFullRedraw = useRef(true);
 
-  const getNodeWorldPosition = useCallback((node: NodeConfig) => {
-    return { x: node.x ?? 0, y: node.y ?? 0 };
-  }, []);
-
-  const screenToWorld = useCallback((sx: number, sy: number, vp: { x: number; y: number; zoom: number }) => {
-    return {
-      x: (sx - vp.x) / vp.zoom,
-      y: (sy - vp.y) / vp.zoom,
-    };
-  }, []);
-
-  const draw = useCallback(() => {
-    const app = appRef.current;
-    const mainContainer = mainContainerRef.current;
-    const gridGfx = gridGfxRef.current;
-    const wireGfx = wireGfxRef.current;
-    const nodeGfx = nodeGfxRef.current;
-    const tempGfx = tempGfxRef.current;
-    if (!app || !mainContainer || !gridGfx || !wireGfx || !nodeGfx || !tempGfx) return;
-
+  // -------------------------------------------------------
+  //  Helper: hit test (world coords)
+  // -------------------------------------------------------
+  const hitTest = useCallback((wx: number, wy: number) => {
     const state = useCircuitStore.getState();
-    const { nodes, wires, viewport, portValues, selectedIds, wireInProgress } = state;
+    for (const node of state.nodes) {
+      const nx = node.x ?? 0;
+      const ny = node.y ?? 0;
+      const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
+      for (const port of ports) {
+        const pp = getPortPosition(node, port);
+        const dx = wx - pp.x;
+        const dy = wy - pp.y;
+        if (dx * dx + dy * dy <= (PORT_RADIUS + 4) * (PORT_RADIUS + 4)) {
+          return { type: 'port' as const, nodeId: node.id, portId: port.id };
+        }
+      }
+    }
+    for (const node of state.nodes) {
+      const nx = node.x ?? 0;
+      const ny = node.y ?? 0;
+      if (wx >= nx && wx <= nx + NODE_WIDTH && wy >= ny && wy <= ny + NODE_HEIGHT) {
+        return { type: 'node' as const, nodeId: node.id };
+      }
+    }
+    return null;
+  }, []);
+
+  // -------------------------------------------------------
+  //  Persist node displays — only diff from store
+  // -------------------------------------------------------
+  const syncNodeDisplays = useCallback(() => {
+    const state = useCircuitStore.getState();
+    const { nodes, portValues, selectedIds } = state;
+    const displays = nodeDisplays.current;
+    const layer = nodeLayer.current;
     const selectedSet = new Set(selectedIds);
 
-    mainContainer.position.set(viewport.x, viewport.y);
-    mainContainer.scale.set(viewport.zoom);
-
-    // --- Grid ---
-    gridGfx.clear();
-    const w = app.screen.width / viewport.zoom;
-    const h = app.screen.height / viewport.zoom;
-    const ox = -viewport.x / viewport.zoom;
-    const oy = -viewport.y / viewport.zoom;
-
-    gridGfx.stroke({ width: 1, color: COLORS.grid, alpha: 0.3 });
-    const startX = Math.floor(ox / GRID_SIZE) * GRID_SIZE;
-    const startY = Math.floor(oy / GRID_SIZE) * GRID_SIZE;
-    for (let x = startX; x < ox + w; x += GRID_SIZE) {
-      gridGfx.moveTo(x, oy).lineTo(x, oy + h);
-    }
-    for (let y = startY; y < oy + h; y += GRID_SIZE) {
-      gridGfx.moveTo(ox, y).lineTo(ox + w, y);
+    // Remove displays for deleted nodes
+    for (const [id, disp] of displays) {
+      if (!nodes.find(n => n.id === id)) {
+        layer.removeChild(disp.container);
+        disp.container.destroy({ children: true });
+        displays.delete(id);
+      }
     }
 
-    // --- Wires ---
-    wireGfx.clear();
+    for (const node of nodes) {
+      let disp = displays.get(node.id);
+      const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
+
+      if (!disp) {
+        // --- Create persistent display ---
+        disp = { container: new Container(), bg: new Graphics(), label: new Text({ text: '' }), ports: new Map(), nodeId: node.id };
+        displays.set(node.id, disp);
+        layer.addChild(disp.container);
+
+        // Background
+        disp.container.addChild(disp.bg);
+
+        // Label
+        disp.label.anchor.set(0.5, 0.5);
+        disp.container.addChild(disp.label);
+
+        // Ports
+        for (const port of ports) {
+          const pd: PortDisplay = { gfx: new Graphics() };
+          const lp = getLocalPortPos(port);
+          pd.gfx.position.set(lp.x, lp.y);
+          disp.container.addChild(pd.gfx);
+
+          if (ports.length > 2) {
+            const pt = new Text({
+              text: port.label,
+              style: { fontSize: 8, fill: '#a0aec0', fontFamily: 'monospace' },
+            });
+            if (port.direction === 'input') {
+              pt.anchor.set(0, 0.5);
+              pt.position.set(PORT_RADIUS + 3, 0);
+            } else {
+              pt.anchor.set(1, 0.5);
+              pt.position.set(-PORT_RADIUS - 3, 0);
+            }
+            pd.gfx.addChild(pt);
+            pd.label = pt;
+          }
+          disp.ports.set(port.id, pd);
+        }
+      }
+
+      // --- Update position ---
+      disp.container.position.set(node.x ?? 0, node.y ?? 0);
+
+      // --- Update background ---
+      const isSelected = selectedSet.has(node.id);
+      const bg = disp.bg;
+      bg.clear();
+      bg.roundRect(0, 0, NODE_WIDTH, NODE_HEIGHT, 6);
+      bg.fill({ color: COLORS.nodeBg, alpha: 0.9 });
+      bg.stroke({ width: isSelected ? 2 : 1, color: isSelected ? COLORS.nodeSelected : COLORS.nodeBorder });
+
+      // --- Update label ---
+      disp.label.text = node.label ?? node.type;
+      disp.label.position.set(NODE_WIDTH / 2, NODE_HEIGHT / 2 - 4);
+
+      // --- Update ports ---
+      for (const port of ports) {
+        const pd = disp.ports.get(port.id);
+        if (!pd) continue;
+        const valKey = `${node.id}:${port.id}`;
+        const val = portValues[valKey];
+        const isHov = hoveredPort.current?.nodeId === node.id && hoveredPort.current?.portId === port.id;
+
+        const g = pd.gfx;
+        g.clear();
+        const color = isHov ? COLORS.portHover : (port.direction === 'input' ? COLORS.portInput : COLORS.portOutput);
+        g.circle(0, 0, PORT_RADIUS);
+        g.fill({ color, alpha: isHov ? 1 : 0.8 });
+        g.stroke({ width: 1, color: 0xffffff, alpha: 0.3 });
+      }
+    }
+  }, []);
+
+  // -------------------------------------------------------
+  //  Draw wires (redraw every time — cheap relative to nodes)
+  // -------------------------------------------------------
+  const drawWires = useCallback(() => {
+    const state = useCircuitStore.getState();
+    const { nodes, wires, portValues } = state;
+    const g = wireGfx.current;
+    g.clear();
+
     for (const wire of wires) {
       const srcNode = nodes.find(n => n.id === wire.sourceNodeId);
       const tgtNode = nodes.find(n => n.id === wire.targetNodeId);
       if (!srcNode || !tgtNode) continue;
 
-      const ports = getNodePorts(srcNode.type, srcNode.subCircuitId, state.subCircuits);
-      const srcPort = ports.find(p => p.id === wire.sourcePortId);
+      const srcPorts = getNodePorts(srcNode.type, srcNode.subCircuitId, state.subCircuits);
       const tgtPorts = getNodePorts(tgtNode.type, tgtNode.subCircuitId, state.subCircuits);
+      const srcPort = srcPorts.find(p => p.id === wire.sourcePortId);
       const tgtPort = tgtPorts.find(p => p.id === wire.targetPortId);
       if (!srcPort || !tgtPort) continue;
 
@@ -123,91 +245,104 @@ export function Canvas() {
       const val = portValues[valKey];
       const color = val ? COLORS.wireOn : COLORS.wireOff;
 
-      wireGfx.moveTo(p1.x, p1.y);
-      wireGfx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y);
-      wireGfx.stroke({ width: val ? 3 : 2, color, alpha: val ? 1 : 0.6 });
-    }
-
-    // --- Temp wire ---
-    tempGfx.clear();
-    if (wireInProgress && tempWireTargetRef.current) {
-      const srcNode = nodes.find(n => n.id === wireInProgress.sourceNodeId);
-      if (srcNode) {
-        const ports = getNodePorts(srcNode.type, srcNode.subCircuitId, state.subCircuits);
-        const srcPort = ports.find(p => p.id === wireInProgress.sourcePortId);
-        if (srcPort) {
-          const p1 = getPortPosition(srcNode, srcPort);
-          const target = tempWireTargetRef.current;
-          const [cp1, cp2] = getWireControlPoints(p1.x, p1.y, target.x, target.y);
-          tempGfx.moveTo(p1.x, p1.y);
-          tempGfx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, target.x, target.y);
-          tempGfx.stroke({ width: 2, color: COLORS.wireTemp, alpha: 0.7 });
-          tempGfx.circle(target.x, target.y, 4);
-          tempGfx.fill({ color: COLORS.wireTemp, alpha: 0.7 });
-        }
-      }
-    }
-
-    // --- Nodes ---
-    nodeGfx.clear();
-    for (const node of nodes) {
-      const nx = node.x ?? 0;
-      const ny = node.y ?? 0;
-      const isSelected = selectedSet.has(node.id);
-
-      // Node background
-      nodeGfx.roundRect(nx, ny, NODE_WIDTH, NODE_HEIGHT, 6);
-      nodeGfx.fill({ color: COLORS.nodeBg, alpha: 0.9 });
-      nodeGfx.stroke({
-        width: isSelected ? 2 : 1,
-        color: isSelected ? COLORS.nodeSelected : COLORS.nodeBorder,
-      });
-
-      // Label
-      const label = node.label ?? node.type;
-      const labelText = new Text({
-        text: label,
-        style: { fontSize: 11, fill: COLORS.nodeText, fontFamily: 'monospace' },
-      });
-      labelText.anchor.set(0.5, 0.5);
-      labelText.position.set(nx + NODE_WIDTH / 2, ny + NODE_HEIGHT / 2 - 4);
-      nodeGfx.addChild(labelText);
-
-      // Ports
-      const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
-      for (const port of ports) {
-        const pp = getPortPosition(node, port);
-        const valKey = `${node.id}:${port.id}`;
-        const val = portValues[valKey];
-        const isHovered = hoveredPortRef.current?.nodeId === node.id && hoveredPortRef.current?.portId === port.id;
-
-        nodeGfx.circle(pp.x, pp.y, PORT_RADIUS);
-        if (port.direction === 'input') {
-          nodeGfx.fill({ color: isHovered ? COLORS.portHover : COLORS.portInput, alpha: isHovered ? 1 : 0.8 });
-        } else {
-          nodeGfx.fill({ color: isHovered ? COLORS.portHover : COLORS.portOutput, alpha: isHovered ? 1 : 0.8 });
-        }
-        nodeGfx.stroke({ width: 1, color: 0xffffff, alpha: 0.3 });
-
-        // Port label
-        if (ports.length > 2) {
-          const portLabel = new Text({
-            text: port.label,
-            style: { fontSize: 8, fill: '#a0aec0', fontFamily: 'monospace' },
-          });
-          if (port.direction === 'input') {
-            portLabel.anchor.set(0, 0.5);
-            portLabel.position.set(pp.x + PORT_RADIUS + 3, pp.y);
-          } else {
-            portLabel.anchor.set(1, 0.5);
-            portLabel.position.set(pp.x - PORT_RADIUS - 3, pp.y);
-          }
-          nodeGfx.addChild(portLabel);
-        }
-      }
+      g.moveTo(p1.x, p1.y);
+      g.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y);
+      g.stroke({ width: val ? 3 : 2, color, alpha: val ? 1 : 0.6 });
     }
   }, []);
 
+  // -------------------------------------------------------
+  //  Temp wire
+  // -------------------------------------------------------
+  const drawTempWire = useCallback(() => {
+    const state = useCircuitStore.getState();
+    const { nodes, wireInProgress } = state;
+    const g = tempGfx.current;
+    g.clear();
+
+    if (!wireInProgress || !tempWireEnd.current) return;
+
+    const srcNode = nodes.find(n => n.id === wireInProgress.sourceNodeId);
+    if (!srcNode) return;
+
+    const ports = getNodePorts(srcNode.type, srcNode.subCircuitId, state.subCircuits);
+    const srcPort = ports.find(p => p.id === wireInProgress.sourcePortId);
+    if (!srcPort) return;
+
+    const p1 = getPortPosition(srcNode, srcPort);
+    const target = tempWireEnd.current;
+    const [cp1, cp2] = getWireControlPoints(p1.x, p1.y, target.x, target.y);
+    g.moveTo(p1.x, p1.y);
+    g.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, target.x, target.y);
+    g.stroke({ width: 2, color: COLORS.wireTemp, alpha: 0.7 });
+    g.circle(target.x, target.y, 4);
+    g.fill({ color: COLORS.wireTemp, alpha: 0.7 });
+  }, []);
+
+  // -------------------------------------------------------
+  //  Grid
+  // -------------------------------------------------------
+  const drawGrid = useCallback(() => {
+    const state = useCircuitStore.getState();
+    const { viewport } = state;
+    const app = appRef.current;
+    if (!app) return;
+
+    const g = gridGfx.current;
+    g.clear();
+
+    const sw = app.screen.width;
+    const sh = app.screen.height;
+    const { x: vx, y: vy, zoom } = viewport;
+
+    const left = -vx / zoom;
+    const top = -vy / zoom;
+    const right = (sw - vx) / zoom;
+    const bottom = (sh - vy) / zoom;
+
+    g.stroke({ width: Math.max(0.5, 1 / zoom), color: COLORS.grid, alpha: 0.3 });
+
+    const sx = Math.floor(left / GRID_SIZE) * GRID_SIZE;
+    const sy = Math.floor(top / GRID_SIZE) * GRID_SIZE;
+    for (let x = sx; x <= right; x += GRID_SIZE) {
+      g.moveTo(x, top).lineTo(x, bottom);
+    }
+    for (let y = sy; y <= bottom; y += GRID_SIZE) {
+      g.moveTo(left, y).lineTo(right, y);
+    }
+  }, []);
+
+  // -------------------------------------------------------
+  //  Full sync (called when store changes meaningfully)
+  // -------------------------------------------------------
+  const sync = useCallback(() => {
+    const state = useCircuitStore.getState();
+    const { viewport } = state;
+
+    mainRef.current.position.set(viewport.x, viewport.y);
+    mainRef.current.scale.set(viewport.zoom);
+
+    drawGrid();
+    syncNodeDisplays();
+    drawWires();
+    drawTempWire();
+  }, [drawGrid, syncNodeDisplays, drawWires, drawTempWire]);
+
+  // -------------------------------------------------------
+  //  Efficient viewport-only update
+  // -------------------------------------------------------
+  const updateViewport = useCallback(() => {
+    const state = useCircuitStore.getState();
+    const { viewport } = state;
+    mainRef.current.position.set(viewport.x, viewport.y);
+    mainRef.current.scale.set(viewport.zoom);
+    drawGrid();
+    drawTempWire();
+  }, [drawGrid, drawTempWire]);
+
+  // -------------------------------------------------------
+  //  Init PIXI
+  // -------------------------------------------------------
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -224,77 +359,54 @@ export function Canvas() {
         autoDensity: true,
       });
 
-      if (destroyed) {
-        app.destroy(true);
-        return;
-      }
+      if (destroyed) { app.destroy(true); return; }
 
       app.canvas.style.width = '100%';
       app.canvas.style.height = '100%';
       container.appendChild(app.canvas);
       appRef.current = app;
 
-      // Container hierarchy
-      const mainContainer = new Container();
-      app.stage.addChild(mainContainer);
-      mainContainerRef.current = mainContainer;
+      // Build scene graph
+      mainRef.current.removeFromParent();
+      app.stage.addChild(mainRef.current);
 
-      const gridGfx = new Graphics();
-      mainContainer.addChild(gridGfx);
-      gridGfxRef.current = gridGfx;
+      mainRef.current.addChild(gridGfx.current);
+      mainRef.current.addChild(wireGfx.current);
+      mainRef.current.addChild(nodeLayer.current);
+      mainRef.current.addChild(tempGfx.current);
 
-      const wireGfx = new Graphics();
-      mainContainer.addChild(wireGfx);
-      wireGfxRef.current = wireGfx;
+      // Init viewport from store
+      const vp = useCircuitStore.getState().viewport;
+      mainRef.current.position.set(vp.x, vp.y);
+      mainRef.current.scale.set(vp.zoom);
 
-      const tempGfx = new Graphics();
-      mainContainer.addChild(tempGfx);
-      tempGfxRef.current = tempGfx;
-
-      const nodeGfx = new Graphics();
-      mainContainer.addChild(nodeGfx);
-      nodeGfxRef.current = nodeGfx;
-
-      // Resize observer
-      const resizeObserver = new ResizeObserver(() => {
-        app.renderer.resize(container.clientWidth, container.clientHeight);
-        draw();
-      });
-      resizeObserver.observe(container);
-
-      // === EVENTS ===
+      // ----- Events -----
 
       // Wheel zoom
       container.addEventListener('wheel', (e) => {
         e.preventDefault();
         const state = useCircuitStore.getState();
-        const { viewport } = state;
+        const vp = state.viewport;
         const rect = container.getBoundingClientRect();
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
 
-        const zoomFactor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-        const newZoom = Math.min(Math.max(viewport.zoom * zoomFactor, 0.1), 5);
+        const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+        const newZoom = Math.min(Math.max(vp.zoom * factor, MIN_ZOOM), MAX_ZOOM);
 
-        const worldX = (mx - viewport.x) / viewport.zoom;
-        const worldY = (my - viewport.y) / viewport.zoom;
+        const wx = (mx - vp.x) / vp.zoom;
+        const wy = (my - vp.y) / vp.zoom;
 
-        const newX = mx - worldX * newZoom;
-        const newY = my - worldY * newZoom;
-
-        useCircuitStore.getState().setViewport({ x: newX, y: newY, zoom: newZoom });
+        state.setViewport({ x: mx - wx * newZoom, y: my - wy * newZoom, zoom: newZoom });
+        updateViewport();
       }, { passive: false });
 
       // Pan (middle mouse)
       container.addEventListener('mousedown', (e) => {
         if (e.button === 1) {
           e.preventDefault();
-          panRef.current = {
-            startX: e.clientX,
-            startY: e.clientY,
-            viewportStartX: useCircuitStore.getState().viewport.x,
-            viewportStartY: useCircuitStore.getState().viewport.y,
-          };
+          const vp = useCircuitStore.getState().viewport;
+          panRef.current = { startX: e.clientX, startY: e.clientY, vpStartX: vp.x, vpStartY: vp.y };
         }
       });
 
@@ -304,256 +416,224 @@ export function Canvas() {
           const dy = e.clientY - panRef.current.startY;
           const state = useCircuitStore.getState();
           state.setViewport({
-            x: panRef.current.viewportStartX + dx,
-            y: panRef.current.viewportStartY + dy,
+            x: panRef.current.vpStartX + dx,
+            y: panRef.current.vpStartY + dy,
             zoom: state.viewport.zoom,
           });
+          updateViewport();
         }
       });
 
       window.addEventListener('mouseup', (e) => {
-        if (e.button === 1) {
-          panRef.current = null;
-        }
+        if (e.button === 1) panRef.current = null;
       });
 
-      // Node / port interaction
-      const hitTest = (worldX: number, worldY: number) => {
-        const state = useCircuitStore.getState();
-        // Check ports first (higher priority)
-        for (const node of state.nodes) {
-          const nx = node.x ?? 0;
-          const ny = node.y ?? 0;
-          const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
-          for (const port of ports) {
-            const pp = getPortPosition(node, port);
-            const dx = worldX - pp.x;
-            const dy = worldY - pp.y;
-            if (dx * dx + dy * dy <= (PORT_RADIUS + 4) * (PORT_RADIUS + 4)) {
-              return { type: 'port' as const, nodeId: node.id, portId: port.id };
-            }
-          }
-        }
-        // Check nodes
-        for (const node of state.nodes) {
-          const nx = node.x ?? 0;
-          const ny = node.y ?? 0;
-          if (worldX >= nx && worldX <= nx + NODE_WIDTH && worldY >= ny && worldY <= ny + NODE_HEIGHT) {
-            return { type: 'node' as const, nodeId: node.id };
-          }
-        }
-        return null;
-      };
-
-      let pointerDownWorld = { x: 0, y: 0 };
-      let didDrag = false;
-
+      // --- Pointer events (PIXI) ---
       app.stage.eventMode = 'static';
+
       app.stage.on('pointerdown', (e) => {
         const state = useCircuitStore.getState();
-        const { viewport } = state;
-        const world = screenToWorld(e.global.x, e.global.y, viewport);
-        pointerDownWorld = { x: world.x, y: world.y };
-        didDrag = false;
-
+        const world = screenToWorld(e.global.x, e.global.y, state.viewport);
+        didDrag.current = false;
         const hit = hitTest(world.x, world.y);
 
         if (hit?.type === 'port') {
-          const portHit = hit;
-          const node = state.nodes.find(n => n.id === portHit.nodeId);
+          const node = state.nodes.find(n => n.id === hit.nodeId);
           if (!node) return;
-
           const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
-          const port = ports.find(p => p.id === portHit.portId);
+          const port = ports.find(p => p.id === hit.portId);
 
           if (node.type === NodeType.INPUT && port?.direction === 'output') {
-            state.toggleInputValue(portHit.nodeId);
+            state.toggleInputValue(hit.nodeId);
             state.step();
             return;
           }
-
           if (port?.direction === 'output') {
-            state.setWireInProgress({ sourceNodeId: portHit.nodeId, sourcePortId: portHit.portId });
-            tempWireTargetRef.current = { x: world.x, y: world.y };
+            state.setWireInProgress({ sourceNodeId: hit.nodeId, sourcePortId: hit.portId });
+            tempWireEnd.current = { x: world.x, y: world.y };
+            drawTempWire();
           } else if (port?.direction === 'input' && state.wireInProgress) {
-            const wireCreated = state.addWire(
-              state.wireInProgress.sourceNodeId,
-              state.wireInProgress.sourcePortId,
-              portHit.nodeId,
-              portHit.portId,
+            const ok = state.addWire(
+              state.wireInProgress.sourceNodeId, state.wireInProgress.sourcePortId,
+              hit.nodeId, hit.portId,
             );
             state.setWireInProgress(null);
-            tempWireTargetRef.current = null;
-            if (wireCreated) state.step();
+            tempWireEnd.current = null;
+            if (ok) state.step();
+            sync();
           }
           return;
         }
 
         if (hit?.type === 'node') {
-          // Start drag
-          const node = state.nodes.find(n => n.id === hit.nodeId);
-          if (!node) return;
-
           if (!e.shiftKey) {
-            if (!state.selectedIds.includes(hit.nodeId)) {
-              state.setSelectedIds([hit.nodeId]);
-            }
+            if (!state.selectedIds.includes(hit.nodeId)) state.setSelectedIds([hit.nodeId]);
           } else {
-            const newSet = new Set(state.selectedIds);
-            if (newSet.has(hit.nodeId)) {
-              newSet.delete(hit.nodeId);
-            } else {
-              newSet.add(hit.nodeId);
-            }
-            state.setSelectedIds(Array.from(newSet));
+            const s = new Set(state.selectedIds);
+            s.has(hit.nodeId) ? s.delete(hit.nodeId) : s.add(hit.nodeId);
+            state.setSelectedIds(Array.from(s));
           }
-
-          dragRef.current = {
-            nodeId: hit.nodeId,
-            offsetX: world.x - (node.x ?? 0),
-            offsetY: world.y - (node.y ?? 0),
-            worldStartX: world.x,
-            worldStartY: world.y,
-          };
+          const originals = new Map<string, { x: number; y: number }>();
+          for (const id of useCircuitStore.getState().selectedIds) {
+            const n = state.nodes.find(nd => nd.id === id);
+            if (n) originals.set(id, { x: n.x ?? 0, y: n.y ?? 0 });
+          }
+          dragRef.current = { worldStartX: world.x, worldStartY: world.y, originals };
           return;
         }
 
-        // Click on empty space -> start selection rect or deselect
-        if (!e.shiftKey) {
-          state.setSelectedIds([]);
-        }
-        selectionRectRef.current = { x: world.x, y: world.y };
+        if (!e.shiftKey) state.setSelectedIds([]);
+        selRectStart.current = { x: world.x, y: world.y };
       });
 
       app.stage.on('pointermove', (e) => {
         const state = useCircuitStore.getState();
-        const { viewport, nodes } = state;
-        const world = screenToWorld(e.global.x, e.global.y, viewport);
+        const world = screenToWorld(e.global.x, e.global.y, state.viewport);
 
-        // Update hovered port
+        // Cursor / hover
         const hit = hitTest(world.x, world.y);
         if (hit?.type === 'port') {
-          hoveredPortRef.current = { nodeId: hit.nodeId, portId: hit.portId };
+          const prev = hoveredPort.current;
+          hoveredPort.current = { nodeId: hit.nodeId, portId: hit.portId };
+          if (!prev || prev.nodeId !== hit.nodeId || prev.portId !== hit.portId) {
+            syncNodeDisplays();
+          }
           app.canvas.style.cursor = 'crosshair';
         } else if (hit?.type === 'node') {
-          hoveredPortRef.current = null;
+          if (hoveredPort.current) { hoveredPort.current = null; syncNodeDisplays(); }
           app.canvas.style.cursor = 'grab';
         } else {
-          hoveredPortRef.current = null;
+          if (hoveredPort.current) { hoveredPort.current = null; syncNodeDisplays(); }
           app.canvas.style.cursor = 'default';
         }
 
-        // Temp wire tracking
+        // Temp wire
         if (state.wireInProgress) {
-          tempWireTargetRef.current = { x: world.x, y: world.y };
-          draw();
+          tempWireEnd.current = { x: world.x, y: world.y };
+          drawTempWire();
           return;
         }
 
-        // Node drag
+        // Drag — move containers directly, batch store update on mouseup
         if (dragRef.current) {
-          didDrag = true;
+          didDrag.current = true;
           const dx = world.x - dragRef.current.worldStartX;
           const dy = world.y - dragRef.current.worldStartY;
-
-          for (const id of state.selectedIds) {
-            const n = nodes.find(nn => nn.id === id);
-            if (n) {
-              state.updateNodePosition(id, (n.x ?? 0) + dx + NODE_WIDTH / 2, (n.y ?? 0) + dy + NODE_HEIGHT / 2);
-            }
+          for (const [id, orig] of dragRef.current.originals) {
+            const disp = nodeDisplays.current.get(id);
+            if (disp) disp.container.position.set(orig.x + dx, orig.y + dy);
           }
-          dragRef.current.worldStartX = world.x;
-          dragRef.current.worldStartY = world.y;
-          draw();
+          drawWires();
+          drawTempWire();
           return;
         }
 
-        // Selection rect
-        if (selectionRectRef.current && !dragRef.current) {
-          didDrag = true;
-        }
-
-        draw();
+        if (selRectStart.current) didDrag.current = true;
       });
 
-      app.stage.on('pointerup', (e) => {
+      app.stage.on('pointerup', () => {
         const state = useCircuitStore.getState();
-        const { viewport } = state;
-        const world = screenToWorld(e.global.x, e.global.y, viewport);
 
-        if (dragRef.current && !didDrag) {
-          // Click on node (no drag) - already selected in pointerdown
+        // Drag end — flush positions to store
+        if (dragRef.current) {
+          for (const [id, orig] of dragRef.current.originals) {
+            const disp = nodeDisplays.current.get(id);
+            if (disp) {
+              const cx = disp.container.position.x + NODE_WIDTH / 2;
+              const cy = disp.container.position.y + NODE_HEIGHT / 2;
+              state.updateNodePosition(id, cx, cy);
+            }
+          }
+          dragRef.current = null;
+          return;
         }
 
-        dragRef.current = null;
+        const world = tempWireEnd.current || { x: 0, y: 0 };
 
-        // Complete selection rect
-        if (selectionRectRef.current && didDrag) {
-          const sx = Math.min(selectionRectRef.current.x, world.x);
-          const sy = Math.min(selectionRectRef.current.y, world.y);
-          const ex = Math.max(selectionRectRef.current.x, world.x);
-          const ey = Math.max(selectionRectRef.current.y, world.y);
-
-          const selected = state.nodes.filter(n => {
-            const nx = n.x ?? 0;
-            const ny = n.y ?? 0;
+        // Selection rect
+        if (selRectStart.current && didDrag.current) {
+          const sx = Math.min(selRectStart.current.x, world.x);
+          const sy = Math.min(selRectStart.current.y, world.y);
+          const ex = Math.max(selRectStart.current.x, world.x);
+          const ey = Math.max(selRectStart.current.y, world.y);
+          const sel = state.nodes.filter(n => {
+            const nx = n.x ?? 0, ny = n.y ?? 0;
             return nx + NODE_WIDTH > sx && nx < ex && ny + NODE_HEIGHT > sy && ny < ey;
           });
-          state.setSelectedIds(selected.map(n => n.id));
+          state.setSelectedIds(sel.map(n => n.id));
+          syncNodeDisplays();
         }
+        selRectStart.current = null;
 
-        selectionRectRef.current = null;
-
-        // Complete wire creation on empty drop
         if (state.wireInProgress) {
           state.setWireInProgress(null);
-          tempWireTargetRef.current = null;
-          draw();
+          tempWireEnd.current = null;
+          drawTempWire();
         }
       });
 
       app.stage.on('pointerupoutside', () => {
-        dragRef.current = null;
-        selectionRectRef.current = null;
+        if (dragRef.current) {
+          for (const [id, orig] of dragRef.current.originals) {
+            const disp = nodeDisplays.current.get(id);
+            if (disp) disp.container.position.set(orig.x, orig.y);
+          }
+          dragRef.current = null;
+        }
+        selRectStart.current = null;
         const state = useCircuitStore.getState();
         if (state.wireInProgress) {
           state.setWireInProgress(null);
-          tempWireTargetRef.current = null;
+          tempWireEnd.current = null;
+          drawTempWire();
         }
-        draw();
       });
 
       // Keyboard
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Delete' || e.key === 'Backspace') {
-          if (document.activeElement?.tagName === 'INPUT') return;
+        if ((e.key === 'Delete' || e.key === 'Backspace') && document.activeElement?.tagName !== 'INPUT') {
           const state = useCircuitStore.getState();
           if (state.selectedIds.length > 0) {
             state.removeSelected();
-            draw();
+            sync();
           }
         }
       };
       window.addEventListener('keydown', onKeyDown);
 
-      draw();
+      // Resize
+      const ro = new ResizeObserver(() => {
+        app.renderer.resize(container.clientWidth, container.clientHeight);
+        sync();
+      });
+      ro.observe(container);
+
+      // Store subscribe — keep displays in sync with data
+      const unsub = useCircuitStore.subscribe((state, prev) => {
+        const nodesChanged = state.nodes !== prev.nodes;
+        const wiresChanged = state.wires !== prev.wires;
+        const pvChanged = state.portValues !== prev.portValues;
+        const selChanged = state.selectedIds !== prev.selectedIds;
+
+        if (nodesChanged || pvChanged || selChanged) syncNodeDisplays();
+        if (nodesChanged || wiresChanged || pvChanged) drawWires();
+      });
+
+      // Initial draw
+      sync();
 
       return () => {
-        resizeObserver.disconnect();
+        ro.disconnect();
         window.removeEventListener('keydown', onKeyDown);
+        unsub();
         app.destroy(true);
         appRef.current = null;
-        mainContainerRef.current = null;
       };
     };
 
-    const cleanupPromise = initApp();
-
-    return () => {
-      destroyed = true;
-      cleanupPromise.then(cleanup => cleanup?.());
-    };
-  }, [draw, screenToWorld]);
+    const cleanupP = initApp();
+    return () => { destroyed = true; cleanupP.then(cl => cl?.()); };
+  }, [hitTest, sync, syncNodeDisplays, drawWires, drawTempWire, drawGrid, updateViewport]);
 
   return <div ref={containerRef} className="canvas-container" />;
 }
