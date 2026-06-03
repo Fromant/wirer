@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { render } from '@testing-library/react';
 
 class MockContainer {
@@ -23,15 +23,15 @@ class MockGraphics {
   removeFromParent = () => {};
   on = () => {};
   destroy = () => {};
-  clear = function () { return this; };
-  rect = function () { return this; };
-  roundRect = function () { return this; };
-  circle = function () { return this; };
-  moveTo = function () { return this; };
-  lineTo = function () { return this; };
-  bezierCurveTo = function () { return this; };
-  fill = function () { return this; };
-  stroke = function () { return this; };
+  clear = function (this: any) { return this; };
+  rect = function (this: any) { return this; };
+  roundRect = function (this: any) { return this; };
+  circle = function (this: any) { return this; };
+  moveTo = function (this: any) { return this; };
+  lineTo = function (this: any) { return this; };
+  bezierCurveTo = function (this: any) { return this; };
+  fill = function (this: any) { return this; };
+  stroke = function (this: any) { return this; };
 }
 
 class MockApplication {

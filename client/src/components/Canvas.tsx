@@ -41,6 +41,7 @@ interface NodeDisplay {
   label: Text;
   ports: Map<string, PortDisplay>;
   nodeId: string;
+  toggleBtn?: Graphics;
 }
 
 interface DragState {
@@ -99,9 +100,21 @@ export function Canvas() {
   // -------------------------------------------------------
   const hitTest = useCallback((wx: number, wy: number) => {
     const state = useCircuitStore.getState();
+    // Check toggle button on INPUT nodes first (overlaps port area otherwise)
     for (const node of state.nodes) {
-      const nx = node.x ?? 0;
-      const ny = node.y ?? 0;
+      if (node.type === NodeType.INPUT) {
+        const nx = node.x ?? 0;
+        const ny = node.y ?? 0;
+        const tx = nx - 14;
+        const ty = ny + NODE_HEIGHT / 2;
+        const dx = wx - tx;
+        const dy = wy - ty;
+        if (dx * dx + dy * dy <= 10 * 10) {
+          return { type: 'toggle' as const, nodeId: node.id };
+        }
+      }
+    }
+    for (const node of state.nodes) {
       const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
       for (const port of ports) {
         const pp = getPortPosition(node, port);
@@ -213,6 +226,24 @@ export function Canvas() {
         g.circle(0, 0, PORT_RADIUS);
         g.fill({ color, alpha: isHov ? 1 : 0.8 });
         g.stroke({ width: 1, color: 0xffffff, alpha: 0.3 });
+      }
+
+      // --- Toggle button for INPUT nodes ---
+      if (node.type === NodeType.INPUT) {
+        if (!disp.toggleBtn) {
+          disp.toggleBtn = new Graphics();
+          disp.container.addChild(disp.toggleBtn);
+        }
+        const toggleValue = portValues[`input:${node.id}`] ?? false;
+        const tg = disp.toggleBtn;
+        tg.clear();
+        tg.circle(-14, NODE_HEIGHT / 2, 8);
+        tg.fill({ color: toggleValue ? 0x48bb78 : 0x4a5568 });
+        tg.stroke({ width: 1, color: 0xffffff, alpha: 0.3 });
+      } else if (disp.toggleBtn) {
+        disp.container.removeChild(disp.toggleBtn);
+        disp.toggleBtn.destroy();
+        disp.toggleBtn = undefined;
       }
     }
   }, []);
@@ -437,31 +468,28 @@ export function Canvas() {
         didDrag.current = false;
         const hit = hitTest(world.x, world.y);
 
+        // Toggle on INPUT nodes
+        if (hit?.type === 'toggle') {
+          state.toggleInputValue(hit.nodeId);
+          state.step();
+          return;
+        }
+
         if (hit?.type === 'port') {
           const node = state.nodes.find(n => n.id === hit.nodeId);
           if (!node) return;
           const ports = getNodePorts(node.type, node.subCircuitId, state.subCircuits);
           const port = ports.find(p => p.id === hit.portId);
+          if (!port) return;
 
-          if (node.type === NodeType.INPUT && port?.direction === 'output') {
-            state.toggleInputValue(hit.nodeId);
-            state.step();
-            return;
-          }
-          if (port?.direction === 'output') {
+          // Any output port → start wire
+          if (port.direction === 'output') {
             state.setWireInProgress({ sourceNodeId: hit.nodeId, sourcePortId: hit.portId });
             tempWireEnd.current = { x: world.x, y: world.y };
             drawTempWire();
-          } else if (port?.direction === 'input' && state.wireInProgress) {
-            const ok = state.addWire(
-              state.wireInProgress.sourceNodeId, state.wireInProgress.sourcePortId,
-              hit.nodeId, hit.portId,
-            );
-            state.setWireInProgress(null);
-            tempWireEnd.current = null;
-            if (ok) state.step();
-            sync();
+            return;
           }
+          // Input port + wire in progress → completed on pointerup
           return;
         }
 
@@ -531,8 +559,40 @@ export function Canvas() {
         if (selRectStart.current) didDrag.current = true;
       });
 
-      app.stage.on('pointerup', () => {
+      app.stage.on('pointerup', (e) => {
         const state = useCircuitStore.getState();
+
+        // --- Wire completion ---
+        const wip = state.wireInProgress;
+        if (wip) {
+          const didDrag_ = didDrag.current;
+          const world = screenToWorld(e.global.x, e.global.y, state.viewport);
+          const hit = hitTest(world.x, world.y);
+
+          if (didDrag_ && hit?.type === 'port') {
+            const targetNode = state.nodes.find(n => n.id === hit.nodeId);
+            if (targetNode) {
+              const tgtPorts = getNodePorts(targetNode.type, targetNode.subCircuitId, state.subCircuits);
+              const tgtPort = tgtPorts.find(p => p.id === hit.portId);
+              if (tgtPort?.direction === 'input' && hit.nodeId !== wip.sourceNodeId) {
+                state.addWire(wip.sourceNodeId, wip.sourcePortId, hit.nodeId, hit.portId);
+                state.step();
+                sync();
+              }
+            }
+          } else if (!didDrag_) {
+            const srcNode = state.nodes.find(n => n.id === wip.sourceNodeId);
+            if (srcNode?.type === NodeType.INPUT) {
+              state.toggleInputValue(srcNode.id);
+              state.step();
+            }
+          }
+
+          state.setWireInProgress(null);
+          tempWireEnd.current = null;
+          drawTempWire();
+          return;
+        }
 
         // Drag end — flush positions to store
         if (dragRef.current) {
@@ -548,7 +608,7 @@ export function Canvas() {
           return;
         }
 
-        const world = tempWireEnd.current || { x: 0, y: 0 };
+        const world = screenToWorld(e.global.x, e.global.y, state.viewport);
 
         // Selection rect
         if (selRectStart.current && didDrag.current) {
@@ -564,12 +624,6 @@ export function Canvas() {
           syncNodeDisplays();
         }
         selRectStart.current = null;
-
-        if (state.wireInProgress) {
-          state.setWireInProgress(null);
-          tempWireEnd.current = null;
-          drawTempWire();
-        }
       });
 
       app.stage.on('pointerupoutside', () => {
