@@ -25,13 +25,13 @@ afterEach(() => {
 });
 
 describe('addNode', () => {
-  it('adds an AND gate at the given position', () => {
+  it('adds an AND gate at the given position (snapped)', () => {
     state().addNode(NodeType.AND, 400, 300);
     const nodes = state().nodes;
     expect(nodes).toHaveLength(1);
     expect(nodes[0].type).toBe(NodeType.AND);
-    expect(nodes[0].x).toBe(340); // 400 - 60 (NODE_WIDTH/2)
-    expect(nodes[0].y).toBe(270); // 300 - 30 (NODE_HEIGHT/2)
+    expect(nodes[0].x).toBe(340); // snap(400) = 400, 400 - 60
+    expect(nodes[0].y).toBe(290); // snap(300) = 320, 320 - 30
     expect(nodes[0].id).toBeTruthy();
     expect(nodes[0].label).toBe('AND');
   });
@@ -53,12 +53,12 @@ describe('addNode', () => {
 });
 
 describe('updateNodePosition', () => {
-  it('updates position converting from center to top-left', () => {
+  it('updates position converting from center to top-left (snapped)', () => {
     state().addNode(NodeType.AND, 400, 300);
     const id = state().nodes[0].id;
     state().updateNodePosition(id, 500, 400);
-    expect(state().nodes[0].x).toBe(440); // 500 - 60
-    expect(state().nodes[0].y).toBe(370); // 400 - 30
+    expect(state().nodes[0].x).toBe(460); // snap(500) = 520, 520 - 60
+    expect(state().nodes[0].y).toBe(370); // snap(400) = 400, 400 - 30
   });
 });
 

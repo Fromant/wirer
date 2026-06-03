@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { NodeConfig, WireConfig, SubCircuitDef, CircuitData, NodeType } from '@core/types';
 import { SimulationEngine } from '@core/SimulationEngine';
-import { getNodePorts, PORT_RADIUS } from '../utils/geometry';
+import { getNodePorts, PORT_RADIUS, snapToGrid } from '../utils/geometry';
 
 export interface WireInProgress {
   sourceNodeId: string;
@@ -60,33 +60,48 @@ export const useCircuitStore = create<CircuitStore>((set, get) => ({
 
   addNode: (type, x, y, subCircuitId) => {
     const id = `n_${generateId()}`;
+    const cx = snapToGrid(x);
+    const cy = snapToGrid(y);
     const node: NodeConfig = {
       id,
       type,
       label: labelForType[type],
-      x: x - 60,
-      y: y - 30,
+      x: cx - 60,
+      y: cy - 30,
       subCircuitId,
     };
     set(state => ({ nodes: [...state.nodes, node] }));
   },
 
   updateNodePosition: (id, x, y) => {
+    const cx = snapToGrid(x);
+    const cy = snapToGrid(y);
     set(state => ({
       nodes: state.nodes.map(n =>
-        n.id === id ? { ...n, x: x - 60, y: y - 30 } : n,
+        n.id === id ? { ...n, x: cx - 60, y: cy - 30 } : n,
       ),
     }));
   },
 
   removeSelected: () => {
-    const { nodes, wires, selectedIds } = get();
+    const { nodes, wires, selectedIds, portValues } = get();
     const idSet = new Set(selectedIds);
+    const remainingNodes = nodes.filter(n => !idSet.has(n.id));
+    const remainingWires = wires.filter(w => !idSet.has(w.id) && !idSet.has(w.sourceNodeId) && !idSet.has(w.targetNodeId));
+    const nodeIds = new Set(remainingNodes.map(n => n.id));
+    // Preserve input values for remaining INPUT nodes
+    const newPortValues: Record<string, boolean> = {};
+    for (const [key, val] of Object.entries(portValues)) {
+      if (key.startsWith('input:')) {
+        const nodeId = key.slice(6);
+        if (nodeIds.has(nodeId)) newPortValues[key] = val;
+      }
+    }
     set({
-      nodes: nodes.filter(n => !idSet.has(n.id)),
-      wires: wires.filter(w => !idSet.has(w.id) && !idSet.has(w.sourceNodeId) && !idSet.has(w.targetNodeId)),
+      nodes: remainingNodes,
+      wires: remainingWires,
       selectedIds: [],
-      portValues: {},
+      portValues: newPortValues,
     });
   },
 

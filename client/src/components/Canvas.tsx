@@ -5,6 +5,9 @@ import {
   NODE_WIDTH,
   NODE_HEIGHT,
   PORT_RADIUS,
+  GRID_SIZE,
+  snapToGrid,
+  distanceToSegment,
   getNodePorts,
   getPortPosition,
   getWireControlPoints,
@@ -12,7 +15,6 @@ import {
 import { NodeConfig, NodeType } from '@core/types';
 
 // --- Constants ---
-const GRID_SIZE = 40;
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 5;
 const ZOOM_STEP = 1.1;
@@ -23,6 +25,7 @@ const COLORS = {
   nodeSelected: 0xf6ad55,
   wireOff: 0x4a5568,
   wireOn: 0x48bb78,
+  wireSelected: 0xf6ad55,
   wireTemp: 0x63b3ed,
   portInput: 0x63b3ed,
   portOutput: 0xf6ad55,
@@ -130,6 +133,35 @@ export function Canvas() {
       const ny = node.y ?? 0;
       if (wx >= nx && wx <= nx + NODE_WIDTH && wy >= ny && wy <= ny + NODE_HEIGHT) {
         return { type: 'node' as const, nodeId: node.id };
+      }
+    }
+    // Check wire hit (last — node/port hit takes priority)
+    const WIRE_HIT_THRESHOLD = 6;
+    for (const wire of state.wires) {
+      const srcNode = state.nodes.find(n => n.id === wire.sourceNodeId);
+      const tgtNode = state.nodes.find(n => n.id === wire.targetNodeId);
+      if (!srcNode || !tgtNode) continue;
+
+      const srcDisp = nodeDisplays.current.get(srcNode.id);
+      const tgtDisp = nodeDisplays.current.get(tgtNode.id);
+      const srcPos = srcDisp
+        ? { x: srcDisp.container.position.x, y: srcDisp.container.position.y }
+        : { x: srcNode.x ?? 0, y: srcNode.y ?? 0 };
+      const tgtPos = tgtDisp
+        ? { x: tgtDisp.container.position.x, y: tgtDisp.container.position.y }
+        : { x: tgtNode.x ?? 0, y: tgtNode.y ?? 0 };
+
+      const srcPorts = getNodePorts(srcNode.type, srcNode.subCircuitId, state.subCircuits);
+      const tgtPorts = getNodePorts(tgtNode.type, tgtNode.subCircuitId, state.subCircuits);
+      const srcPortDef = srcPorts.find(p => p.id === wire.sourcePortId);
+      const tgtPortDef = tgtPorts.find(p => p.id === wire.targetPortId);
+      if (!srcPortDef || !tgtPortDef) continue;
+
+      const p1 = getPortPosition({ ...srcNode, x: srcPos.x, y: srcPos.y }, srcPortDef);
+      const p2 = getPortPosition({ ...tgtNode, x: tgtPos.x, y: tgtPos.y }, tgtPortDef);
+
+      if (distanceToSegment(wx, wy, p1.x, p1.y, p2.x, p2.y) < WIRE_HIT_THRESHOLD) {
+        return { type: 'wire' as const, wireId: wire.id };
       }
     }
     return null;
@@ -253,9 +285,10 @@ export function Canvas() {
   // -------------------------------------------------------
   const drawWires = useCallback(() => {
     const state = useCircuitStore.getState();
-    const { nodes, wires, portValues } = state;
+    const { nodes, wires, portValues, selectedIds } = state;
     const g = wireGfx.current;
     g.clear();
+    const selectedSet = new Set(selectedIds);
 
     for (const wire of wires) {
       const srcNode = nodes.find(n => n.id === wire.sourceNodeId);
@@ -268,17 +301,28 @@ export function Canvas() {
       const tgtPort = tgtPorts.find(p => p.id === wire.targetPortId);
       if (!srcPort || !tgtPort) continue;
 
-      const p1 = getPortPosition(srcNode, srcPort);
-      const p2 = getPortPosition(tgtNode, tgtPort);
+      // Use display positions (up-to-date during drag) instead of store positions
+      const srcDisp = nodeDisplays.current.get(srcNode.id);
+      const tgtDisp = nodeDisplays.current.get(tgtNode.id);
+      const srcPos = srcDisp
+        ? { x: srcDisp.container.position.x, y: srcDisp.container.position.y }
+        : { x: srcNode.x ?? 0, y: srcNode.y ?? 0 };
+      const tgtPos = tgtDisp
+        ? { x: tgtDisp.container.position.x, y: tgtDisp.container.position.y }
+        : { x: tgtNode.x ?? 0, y: tgtNode.y ?? 0 };
+
+      const p1 = getPortPosition({ ...srcNode, x: srcPos.x, y: srcPos.y }, srcPort);
+      const p2 = getPortPosition({ ...tgtNode, x: tgtPos.x, y: tgtPos.y }, tgtPort);
       const [cp1, cp2] = getWireControlPoints(p1.x, p1.y, p2.x, p2.y);
 
       const valKey = `${wire.sourceNodeId}:${wire.sourcePortId}`;
       const val = portValues[valKey];
-      const color = val ? COLORS.wireOn : COLORS.wireOff;
+      const isSelected = selectedSet.has(wire.id);
+      const color = isSelected ? COLORS.wireSelected : (val ? COLORS.wireOn : COLORS.wireOff);
 
       g.moveTo(p1.x, p1.y);
       g.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y);
-      g.stroke({ width: val ? 3 : 2, color, alpha: val ? 1 : 0.6 });
+      g.stroke({ width: isSelected ? 4 : (val ? 3 : 2), color, alpha: isSelected ? 1 : (val ? 1 : 0.6) });
     }
   }, []);
 
@@ -331,8 +375,6 @@ export function Canvas() {
     const right = (sw - vx) / zoom;
     const bottom = (sh - vy) / zoom;
 
-    g.stroke({ width: Math.max(0.5, 1 / zoom), color: COLORS.grid, alpha: 0.3 });
-
     const sx = Math.floor(left / GRID_SIZE) * GRID_SIZE;
     const sy = Math.floor(top / GRID_SIZE) * GRID_SIZE;
     for (let x = sx; x <= right; x += GRID_SIZE) {
@@ -341,6 +383,7 @@ export function Canvas() {
     for (let y = sy; y <= bottom; y += GRID_SIZE) {
       g.moveTo(left, y).lineTo(right, y);
     }
+    g.stroke({ width: Math.max(0.5, 1 / zoom), color: COLORS.grid, alpha: 0.3 });
   }, []);
 
   // -------------------------------------------------------
@@ -495,7 +538,7 @@ export function Canvas() {
 
         if (hit?.type === 'node') {
           if (!e.shiftKey) {
-            if (!state.selectedIds.includes(hit.nodeId)) state.setSelectedIds([hit.nodeId]);
+            state.setSelectedIds([hit.nodeId]);
           } else {
             const s = new Set(state.selectedIds);
             s.has(hit.nodeId) ? s.delete(hit.nodeId) : s.add(hit.nodeId);
@@ -507,6 +550,17 @@ export function Canvas() {
             if (n) originals.set(id, { x: n.x ?? 0, y: n.y ?? 0 });
           }
           dragRef.current = { worldStartX: world.x, worldStartY: world.y, originals };
+          return;
+        }
+
+        if (hit?.type === 'wire') {
+          if (!e.shiftKey) {
+            state.setSelectedIds([hit.wireId]);
+          } else {
+            const s = new Set(state.selectedIds);
+            s.has(hit.wireId) ? s.delete(hit.wireId) : s.add(hit.wireId);
+            state.setSelectedIds(Array.from(s));
+          }
           return;
         }
 
@@ -537,19 +591,24 @@ export function Canvas() {
 
         // Temp wire
         if (state.wireInProgress) {
+          didDrag.current = true;
           tempWireEnd.current = { x: world.x, y: world.y };
           drawTempWire();
           return;
         }
 
-        // Drag — move containers directly, batch store update on mouseup
+        // Drag — move containers directly with snap, batch store update on mouseup
         if (dragRef.current) {
           didDrag.current = true;
           const dx = world.x - dragRef.current.worldStartX;
           const dy = world.y - dragRef.current.worldStartY;
           for (const [id, orig] of dragRef.current.originals) {
             const disp = nodeDisplays.current.get(id);
-            if (disp) disp.container.position.set(orig.x + dx, orig.y + dy);
+            if (disp) {
+              const cx = snapToGrid(orig.x + 60 + dx);
+              const cy = snapToGrid(orig.y + 30 + dy);
+              disp.container.position.set(cx - 60, cy - 30);
+            }
           }
           drawWires();
           drawTempWire();
@@ -576,7 +635,6 @@ export function Canvas() {
               const tgtPort = tgtPorts.find(p => p.id === hit.portId);
               if (tgtPort?.direction === 'input' && hit.nodeId !== wip.sourceNodeId) {
                 state.addWire(wip.sourceNodeId, wip.sourcePortId, hit.nodeId, hit.portId);
-                state.step();
                 sync();
               }
             }
@@ -610,17 +668,42 @@ export function Canvas() {
 
         const world = screenToWorld(e.global.x, e.global.y, state.viewport);
 
-        // Selection rect
+        // Selection rect (snapped to grid + includes wires)
         if (selRectStart.current && didDrag.current) {
           const sx = Math.min(selRectStart.current.x, world.x);
           const sy = Math.min(selRectStart.current.y, world.y);
           const ex = Math.max(selRectStart.current.x, world.x);
           const ey = Math.max(selRectStart.current.y, world.y);
-          const sel = state.nodes.filter(n => {
+          const snapped = {
+            sx: Math.floor(sx / GRID_SIZE) * GRID_SIZE,
+            sy: Math.floor(sy / GRID_SIZE) * GRID_SIZE,
+            ex: Math.ceil(ex / GRID_SIZE) * GRID_SIZE,
+            ey: Math.ceil(ey / GRID_SIZE) * GRID_SIZE,
+          };
+          const selNodes = state.nodes.filter(n => {
             const nx = n.x ?? 0, ny = n.y ?? 0;
-            return nx + NODE_WIDTH > sx && nx < ex && ny + NODE_HEIGHT > sy && ny < ey;
+            return nx + NODE_WIDTH > snapped.sx && nx < snapped.ex
+                && ny + NODE_HEIGHT > snapped.sy && ny < snapped.ey;
           });
-          state.setSelectedIds(sel.map(n => n.id));
+          const selWires = state.wires.filter(w => {
+            const srcNode = state.nodes.find(n => n.id === w.sourceNodeId);
+            const tgtNode = state.nodes.find(n => n.id === w.targetNodeId);
+            if (!srcNode || !tgtNode) return false;
+            const srcDisp = nodeDisplays.current.get(srcNode.id);
+            const tgtDisp = nodeDisplays.current.get(tgtNode.id);
+            const srcPos = srcDisp ? { x: srcDisp.container.position.x, y: srcDisp.container.position.y } : { x: srcNode.x ?? 0, y: srcNode.y ?? 0 };
+            const tgtPos = tgtDisp ? { x: tgtDisp.container.position.x, y: tgtDisp.container.position.y } : { x: tgtNode.x ?? 0, y: tgtNode.y ?? 0 };
+            const srcPorts = getNodePorts(srcNode.type, srcNode.subCircuitId, state.subCircuits);
+            const tgtPorts = getNodePorts(tgtNode.type, tgtNode.subCircuitId, state.subCircuits);
+            const sp = srcPorts.find(p => p.id === w.sourcePortId);
+            const tp = tgtPorts.find(p => p.id === w.targetPortId);
+            if (!sp || !tp) return false;
+            const p1 = getPortPosition({ ...srcNode, x: srcPos.x, y: srcPos.y }, sp);
+            const p2 = getPortPosition({ ...tgtNode, x: tgtPos.x, y: tgtPos.y }, tp);
+            const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+            return mx > snapped.sx && mx < snapped.ex && my > snapped.sy && my < snapped.ey;
+          });
+          state.setSelectedIds([...selNodes.map(n => n.id), ...selWires.map(w => w.id)]);
           syncNodeDisplays();
         }
         selRectStart.current = null;
@@ -670,7 +753,7 @@ export function Canvas() {
         const selChanged = state.selectedIds !== prev.selectedIds;
 
         if (nodesChanged || pvChanged || selChanged) syncNodeDisplays();
-        if (nodesChanged || wiresChanged || pvChanged) drawWires();
+        if (nodesChanged || wiresChanged || pvChanged || selChanged) drawWires();
       });
 
       // Initial draw
